@@ -20,7 +20,8 @@ func TestDefaultConfig(t *testing.T) {
 		{"MaxConcurrentFetches", cfg.MaxConcurrentFetches, 3},
 		{"MaxIndexBytes", cfg.MaxIndexBytes, int64(1073741824)},
 		{"MaxAgeDays", cfg.MaxAgeDays, 90},
-		{"ModelName", cfg.ModelName, "all-MiniLM-L6-v2"},
+		{"ModelURL", cfg.ModelURL, DefaultModelURL},
+		{"ModelDownload", cfg.ModelDownload, true},
 		{"EnableHTTPFetch", cfg.EnableHTTPFetch, false},
 		{"EnableCacheRead", cfg.EnableCacheRead, true},
 		{"FrecencyScale", cfg.FrecencyScale, 2.0},
@@ -34,6 +35,21 @@ func TestDefaultConfig(t *testing.T) {
 				t.Errorf("%s = %v, want %v", tt.name, tt.got, tt.expected)
 			}
 		})
+	}
+}
+
+func TestDefaultModelPath(t *testing.T) {
+	path, err := DefaultModelPath()
+	if err != nil {
+		t.Fatalf("DefaultModelPath() error = %v", err)
+	}
+	if path == "" {
+		t.Fatal("DefaultModelPath() returned empty path")
+	}
+
+	cfg := DefaultConfig()
+	if cfg.ModelPath != path {
+		t.Errorf("ModelPath = %q, want %q", cfg.ModelPath, path)
 	}
 }
 

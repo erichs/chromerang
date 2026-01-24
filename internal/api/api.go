@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
+	"math"
 	"net/http"
 	"strconv"
 	"sync"
@@ -16,6 +19,7 @@ import (
 )
 
 const Version = "0.1.0"
+const defaultMinFrecency = 0.05
 
 // Server is the REST API server.
 type Server struct {
@@ -32,10 +36,10 @@ type Server struct {
 // New creates a new API server.
 func New(cfg *config.Config, database *db.DB, embedder *embed.Embedder) *Server {
 	searchCfg := &search.Config{
-		WeightFTS:     0.55,
-		WeightVec:     0.30,
+		WeightFTS:      0.55,
+		WeightVec:      0.30,
 		WeightFrecency: 0.15,
-		FrecencyScale: cfg.FrecencyScale,
+		FrecencyScale:  cfg.FrecencyScale,
 	}
 
 	return &Server{
@@ -54,8 +58,9 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/prune", s.handlePrune)
 
 	s.server = &http.Server{
-		Addr:    s.cfg.APIBind,
-		Handler: s.withMiddleware(mux),
+		Addr:              s.cfg.APIBind,
+		Handler:           s.withMiddleware(mux),
+		ReadHeaderTimeout: 5 * time.Second,
 	}
 
 	return s.server.ListenAndServe()
@@ -231,47 +236,172 @@ func (s *Server) handlePrune(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req PruneRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		// Use defaults
-		req = PruneRequest{
-			MaxAgeDays:    90,
-			MaxIndexBytes: 1073741824,
-			MinFrecency:   0.05,
+	var raw map[string]json.RawMessage
+	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil && err != io.EOF {
+		raw = nil
+	}
+
+	hasMaxAge := false
+	hasMaxBytes := false
+	hasMinFrecency := false
+	hasDryRun := false
+	if raw != nil {
+		if value, ok := raw["max_age_days"]; ok {
+			_ = json.Unmarshal(value, &req.MaxAgeDays)
+			hasMaxAge = true
+		}
+		if value, ok := raw["max_index_bytes"]; ok {
+			_ = json.Unmarshal(value, &req.MaxIndexBytes)
+			hasMaxBytes = true
+		}
+		if value, ok := raw["min_frecency"]; ok {
+			_ = json.Unmarshal(value, &req.MinFrecency)
+			hasMinFrecency = true
+		}
+		if value, ok := raw["dry_run"]; ok {
+			_ = json.Unmarshal(value, &req.DryRun)
+			hasDryRun = true
 		}
 	}
 
-	if req.MaxAgeDays == 0 {
-		req.MaxAgeDays = 90
+	if !hasMaxAge || req.MaxAgeDays <= 0 {
+		req.MaxAgeDays = s.cfg.MaxAgeDays
+	}
+	if !hasMaxBytes || req.MaxIndexBytes <= 0 {
+		req.MaxIndexBytes = s.cfg.MaxIndexBytes
+	}
+	if !hasMinFrecency {
+		req.MinFrecency = defaultMinFrecency
+	} else if req.MinFrecency < 0 {
+		req.MinFrecency = defaultMinFrecency
+	}
+	if !hasDryRun {
+		req.DryRun = false
 	}
 
 	sizeBefore, _ := db.GetIndexSize(s.db)
 
-	ids, err := db.GetEntriesForPrune(s.db, req.MaxAgeDays, req.MinFrecency)
+	ids, err := db.GetEntriesForPrune(s.db, req.MaxAgeDays, req.MinFrecency, s.cfg.FrecencyScale)
 	if err != nil {
 		s.writeError(w, http.StatusInternalServerError, "prune_error", err.Error())
 		return
 	}
 
+	removedEntries := len(ids)
 	if !req.DryRun && len(ids) > 0 {
 		if err := db.DeleteEntries(s.db, ids); err != nil {
 			s.writeError(w, http.StatusInternalServerError, "delete_error", err.Error())
 			return
 		}
-
-		// Run vacuum
-		s.db.Writer().Exec("VACUUM")
 	}
 
-	sizeAfter, _ := db.GetIndexSize(s.db)
+	ranVacuum := false
+	sizeAfter := sizeBefore
+	if !req.DryRun && removedEntries > 0 {
+		if _, err := s.db.Writer().Exec("VACUUM"); err != nil {
+			s.writeError(w, http.StatusInternalServerError, "prune_error", err.Error())
+			return
+		}
+		ranVacuum = true
+		sizeAfter, _ = db.GetIndexSize(s.db)
+	}
+
+	if req.DryRun && removedEntries > 0 {
+		entryCount, _ := db.CountEntries(s.db)
+		if entryCount > 0 {
+			bytesPerEntry := float64(sizeBefore) / float64(entryCount)
+			sizeAfter = sizeBefore - int64(math.Round(bytesPerEntry*float64(removedEntries)))
+			if sizeAfter < 0 {
+				sizeAfter = 0
+			}
+		}
+	}
+
+	if req.MaxIndexBytes > 0 && sizeAfter > req.MaxIndexBytes {
+		if req.DryRun {
+			exclude := make(map[int64]struct{}, len(ids))
+			for _, id := range ids {
+				exclude[id] = struct{}{}
+			}
+			candidates, err := db.ListEntriesByFrecency(s.db, s.cfg.FrecencyScale)
+			if err != nil {
+				s.writeError(w, http.StatusInternalServerError, "prune_error", err.Error())
+				return
+			}
+			filtered := make([]db.EntryFrecency, 0, len(candidates))
+			for _, entry := range candidates {
+				if _, ok := exclude[entry.ID]; ok {
+					continue
+				}
+				filtered = append(filtered, entry)
+			}
+			if len(filtered) > 0 {
+				bytesPerEntry := float64(sizeAfter) / float64(len(filtered))
+				if bytesPerEntry <= 0 {
+					bytesPerEntry = 1
+				}
+				bytesToFree := sizeAfter - req.MaxIndexBytes
+				target := int(math.Ceil(float64(bytesToFree) / bytesPerEntry))
+				if target > len(filtered) {
+					target = len(filtered)
+				}
+				if target > 0 {
+					removedEntries += target
+				}
+			}
+		} else {
+			for sizeAfter > req.MaxIndexBytes {
+				candidates, err := db.ListEntriesByFrecency(s.db, s.cfg.FrecencyScale)
+				if err != nil {
+					s.writeError(w, http.StatusInternalServerError, "prune_error", err.Error())
+					return
+				}
+				if len(candidates) == 0 {
+					break
+				}
+				bytesPerEntry := float64(sizeAfter) / float64(len(candidates))
+				if bytesPerEntry <= 0 {
+					bytesPerEntry = 1
+				}
+				bytesToFree := sizeAfter - req.MaxIndexBytes
+				target := int(math.Ceil(float64(bytesToFree) / bytesPerEntry))
+				if target < 1 {
+					target = 1
+				}
+				if target > len(candidates) {
+					target = len(candidates)
+				}
+				sizeIDs := make([]int64, 0, target)
+				for i := 0; i < target; i++ {
+					sizeIDs = append(sizeIDs, candidates[i].ID)
+				}
+				if err := db.DeleteEntries(s.db, sizeIDs); err != nil {
+					s.writeError(w, http.StatusInternalServerError, "delete_error", err.Error())
+					return
+				}
+				removedEntries += len(sizeIDs)
+				if _, err := s.db.Writer().Exec("VACUUM"); err != nil {
+					s.writeError(w, http.StatusInternalServerError, "prune_error", err.Error())
+					return
+				}
+				ranVacuum = true
+				sizeAfter, _ = db.GetIndexSize(s.db)
+				if target == len(candidates) {
+					break
+				}
+			}
+		}
+	}
+
 	reclaimed := sizeBefore - sizeAfter
 	if reclaimed < 0 {
 		reclaimed = 0
 	}
 
 	resp := PruneResponse{
-		RemovedEntries: int64(len(ids)),
+		RemovedEntries: int64(removedEntries),
 		ReclaimedBytes: reclaimed,
-		RanVacuum:      !req.DryRun && len(ids) > 0,
+		RanVacuum:      ranVacuum,
 	}
 
 	s.writeJSON(w, http.StatusOK, resp)
@@ -303,7 +433,9 @@ func (s *Server) writeError(w http.ResponseWriter, status int, code, message str
 func (s *Server) writeJSON(w http.ResponseWriter, status int, data interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(data)
+	if err := json.NewEncoder(w).Encode(data); err != nil {
+		log.Printf("failed to write JSON response: %v", err)
+	}
 }
 
 // Simple token bucket rate limiter

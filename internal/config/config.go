@@ -14,7 +14,9 @@ type Config struct {
 	MaxConcurrentFetches int     `json:"max_concurrent_fetches"`
 	MaxIndexBytes        int64   `json:"max_index_bytes"`
 	MaxAgeDays           int     `json:"max_age_days"`
-	ModelName            string  `json:"model_name"`
+	ModelPath            string  `json:"model_path"`
+	ModelURL             string  `json:"model_url"`
+	ModelDownload        bool    `json:"model_download"`
 	EnableHTTPFetch      bool    `json:"enable_http_fetch"`
 	EnableCacheRead      bool    `json:"enable_cache_read"`
 	FrecencyScale        float64 `json:"frecency_scale"`
@@ -22,15 +24,25 @@ type Config struct {
 	ContentRefreshHours  int     `json:"content_refresh_hours"`
 }
 
+const (
+	// DefaultModelFilename is the default GGUF model file.
+	DefaultModelFilename = "bge-small-en-v1.5-q4_k_m.gguf"
+	// DefaultModelURL is the default download URL for the GGUF model file.
+	DefaultModelURL = "https://huggingface.co/CompendiumLabs/bge-small-en-v1.5-gguf/resolve/main/bge-small-en-v1.5-q4_k_m.gguf"
+)
+
 // DefaultConfig returns a Config with all default values.
 func DefaultConfig() *Config {
+	modelPath, _ := DefaultModelPath()
 	return &Config{
 		APIBind:              "127.0.0.1:17381",
 		PollIntervalMinutes:  10,
 		MaxConcurrentFetches: 3,
 		MaxIndexBytes:        1073741824, // 1 GB
 		MaxAgeDays:           90,
-		ModelName:            "all-MiniLM-L6-v2",
+		ModelPath:            modelPath,
+		ModelURL:             DefaultModelURL,
+		ModelDownload:        true,
 		EnableHTTPFetch:      false,
 		EnableCacheRead:      true,
 		FrecencyScale:        2.0,
@@ -46,6 +58,30 @@ func DataDir() (string, error) {
 		return "", err
 	}
 	return filepath.Join(home, ".chromerang"), nil
+}
+
+// DefaultModelPath returns the default model location under the data directory.
+func DefaultModelPath() (string, error) {
+	dataDir, err := DataDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dataDir, "models", DefaultModelFilename), nil
+}
+
+// ResolveModelPath returns the configured model path or the default path.
+func ResolveModelPath(cfg *Config) string {
+	if cfg == nil {
+		return ""
+	}
+	if cfg.ModelPath != "" {
+		return cfg.ModelPath
+	}
+	path, err := DefaultModelPath()
+	if err != nil {
+		return ""
+	}
+	return path
 }
 
 // ConfigPath returns the config file path.
@@ -84,6 +120,7 @@ func Load() (*Config, error) {
 		return cfg, nil
 	}
 
+	// #nosec G304 -- config path is derived from the user's home directory.
 	data, err := os.ReadFile(configPath)
 	if err != nil {
 		if os.IsNotExist(err) {

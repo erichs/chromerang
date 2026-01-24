@@ -57,23 +57,24 @@ func SafeCopy() (string, func(), error) {
 	tmpPath := tmpFile.Name()
 
 	// Copy the file
+	// #nosec G304 -- srcPath is the Chrome History path derived from the OS profile.
 	src, err := os.Open(srcPath)
 	if err != nil {
-		tmpFile.Close()
-		os.Remove(tmpPath)
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
 		return "", nil, fmt.Errorf("failed to open Chrome History: %w", err)
 	}
 	defer src.Close()
 
 	if _, err := io.Copy(tmpFile, src); err != nil {
-		tmpFile.Close()
-		os.Remove(tmpPath)
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
 		return "", nil, fmt.Errorf("failed to copy History: %w", err)
 	}
-	tmpFile.Close()
+	_ = tmpFile.Close()
 
 	cleanup := func() {
-		os.Remove(tmpPath)
+		_ = os.Remove(tmpPath)
 	}
 
 	return tmpPath, cleanup, nil

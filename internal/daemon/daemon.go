@@ -42,13 +42,21 @@ func New(cfg *config.Config) (*Daemon, error) {
 
 	// Initialize schema
 	if err := db.Migrate(database); err != nil {
-		database.Close()
+		if closeErr := database.Close(); closeErr != nil {
+			log.Printf("failed to close database after migrate error: %v", closeErr)
+		}
 		return nil, fmt.Errorf("failed to migrate database: %w", err)
+	}
+
+	if database.HasVecSupport() {
+		log.Printf("sqlite-vec enabled")
+	} else {
+		log.Printf("sqlite-vec disabled (extension not loaded)")
 	}
 
 	// Initialize embedder (may fail if model not available)
 	var embedder *embed.Embedder
-	embedder, err = embed.New(cfg.ModelName)
+	embedder, err = embed.New(cfg)
 	if err != nil {
 		log.Printf("Embedding disabled: %v", err)
 	}
@@ -56,7 +64,9 @@ func New(cfg *config.Config) (*Daemon, error) {
 	// Create indexer
 	idx, err := indexer.New(cfg, database, embedder)
 	if err != nil {
-		database.Close()
+		if closeErr := database.Close(); closeErr != nil {
+			log.Printf("failed to close database after indexer error: %v", closeErr)
+		}
 		return nil, fmt.Errorf("failed to create indexer: %w", err)
 	}
 
@@ -97,12 +107,18 @@ func (d *Daemon) Run() error {
 
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		d.api.Stop(shutdownCtx)
+		if err := d.api.Stop(shutdownCtx); err != nil {
+			log.Printf("API shutdown error: %v", err)
+		}
 
 		if d.embedder != nil {
-			d.embedder.Close()
+			if err := d.embedder.Close(); err != nil {
+				log.Printf("embedder shutdown error: %v", err)
+			}
 		}
-		d.db.Close()
+		if err := d.db.Close(); err != nil {
+			log.Printf("database close error: %v", err)
+		}
 		return nil
 
 	case err := <-errCh:
@@ -135,6 +151,7 @@ func Start(cfg *config.Config) error {
 		return fmt.Errorf("failed to get executable path: %w", err)
 	}
 
+	// #nosec G204 -- executable path is resolved from os.Executable.
 	cmd := exec.Command(exe, "daemon", "start", "--foreground")
 	cmd.Stdout = nil
 	cmd.Stderr = nil
@@ -182,6 +199,7 @@ func Stop(cfg *config.Config) error {
 }
 
 func readPid(path string) (int, error) {
+	// #nosec G304 -- pid path is controlled by config.PidPath().
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return 0, err

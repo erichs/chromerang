@@ -12,27 +12,27 @@ import (
 
 // Weights for hybrid scoring
 const (
-	DefaultWeightFTS     = 0.55
-	DefaultWeightVec     = 0.30
+	DefaultWeightFTS      = 0.55
+	DefaultWeightVec      = 0.30
 	DefaultWeightFrecency = 0.15
-	DefaultFrecencyScale = 2.0
+	DefaultFrecencyScale  = 2.0
 )
 
 // Config holds search configuration.
 type Config struct {
-	WeightFTS     float64
-	WeightVec     float64
+	WeightFTS      float64
+	WeightVec      float64
 	WeightFrecency float64
-	FrecencyScale float64
+	FrecencyScale  float64
 }
 
 // DefaultConfig returns default search configuration.
 func DefaultConfig() *Config {
 	return &Config{
-		WeightFTS:     DefaultWeightFTS,
-		WeightVec:     DefaultWeightVec,
+		WeightFTS:      DefaultWeightFTS,
+		WeightVec:      DefaultWeightVec,
 		WeightFrecency: DefaultWeightFrecency,
-		FrecencyScale: DefaultFrecencyScale,
+		FrecencyScale:  DefaultFrecencyScale,
 	}
 }
 
@@ -130,12 +130,12 @@ func (s *Searcher) Search(ctx context.Context, query string, limit int) ([]Resul
 }
 
 type ftsCandidate struct {
-	id       int64
-	url      string
-	title    string
-	snippet  string
-	bm25     float64
-	lastVisit int64
+	id         int64
+	url        string
+	title      string
+	snippet    string
+	bm25       float64
+	lastVisit  int64
 	visitCount int
 }
 

@@ -2,6 +2,8 @@ package db
 
 import (
 	"database/sql"
+	"math"
+	"sort"
 	"time"
 )
 
@@ -114,16 +116,13 @@ func SetHasEmbedding(db *DB, id int64, hasEmbedding bool) error {
 }
 
 // GetEntriesForPrune returns entry IDs that should be pruned based on age and frecency.
-func GetEntriesForPrune(db *DB, maxAgeDays int, minFrecency float64) ([]int64, error) {
-	cutoffTS := time.Now().Unix() - int64(maxAgeDays*24*3600)
+func GetEntriesForPrune(db *DB, maxAgeDays int, minFrecency, frecencyScale float64) ([]int64, error) {
+	now := time.Now()
+	cutoffTS := now.Unix() - int64(maxAgeDays*24*3600)
 
 	rows, err := db.Reader().Query(`
-		SELECT id FROM entries
-		WHERE last_visit_ts < ?
-		OR (
-			(CAST(visit_count AS REAL) / (1.0 + (? - last_visit_ts) / 86400.0)) < ?
-		)`,
-		cutoffTS, time.Now().Unix(), minFrecency)
+		SELECT id, visit_count, last_visit_ts
+		FROM entries`)
 	if err != nil {
 		return nil, err
 	}
@@ -132,12 +131,70 @@ func GetEntriesForPrune(db *DB, maxAgeDays int, minFrecency float64) ([]int64, e
 	var ids []int64
 	for rows.Next() {
 		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var visitCount int
+		var lastVisitTS int64
+		if err := rows.Scan(&id, &visitCount, &lastVisitTS); err != nil {
 			return nil, err
 		}
-		ids = append(ids, id)
+		if lastVisitTS < cutoffTS {
+			ids = append(ids, id)
+			continue
+		}
+		if minFrecency > 0 && frecencyNormalized(visitCount, lastVisitTS, now, frecencyScale) < minFrecency {
+			ids = append(ids, id)
+		}
 	}
 	return ids, rows.Err()
+}
+
+// EntryFrecency is a lightweight frecency summary for pruning decisions.
+type EntryFrecency struct {
+	ID          int64
+	Frecency    float64
+	LastVisitTS int64
+}
+
+// ListEntriesByFrecency returns entries sorted by ascending frecency.
+func ListEntriesByFrecency(db *DB, frecencyScale float64) ([]EntryFrecency, error) {
+	now := time.Now()
+	rows, err := db.Reader().Query(`
+		SELECT id, visit_count, last_visit_ts
+		FROM entries`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	entries := []EntryFrecency{}
+	for rows.Next() {
+		var entry EntryFrecency
+		var visitCount int
+		if err := rows.Scan(&entry.ID, &visitCount, &entry.LastVisitTS); err != nil {
+			return nil, err
+		}
+		entry.Frecency = frecencyNormalized(visitCount, entry.LastVisitTS, now, frecencyScale)
+		entries = append(entries, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Frecency == entries[j].Frecency {
+			return entries[i].LastVisitTS < entries[j].LastVisitTS
+		}
+		return entries[i].Frecency < entries[j].Frecency
+	})
+	return entries, nil
+}
+
+func frecencyNormalized(visitCount int, lastVisitTS int64, now time.Time, frecencyScale float64) float64 {
+	hoursSinceVisit := float64(now.Unix()-lastVisitTS) / 3600.0
+	frecency := math.Log(1+float64(visitCount)) / (1 + math.Log(1+hoursSinceVisit))
+	if frecencyScale <= 0 {
+		frecencyScale = 1
+	}
+	return 1.0 - math.Exp(-frecency/frecencyScale)
 }
 
 // DeleteEntries removes entries by ID.

@@ -19,17 +19,17 @@ all: lint test build
 
 build:
 	@mkdir -p $(BUILD_DIR)
-	$(GO) build -o $(BUILD_DIR)/$(BINARY) ./cmd/chromerang
+	$(GO) build -mod=mod -tags sqlite_fts5 -o $(BUILD_DIR)/$(BINARY) ./cmd/chromerang
 
 install:
-	$(GO) install ./cmd/chromerang
+	$(GO) install -mod=mod -tags sqlite_fts5 ./cmd/chromerang
 
 test:
-	$(GO) test -race -v ./...
+	$(GO) test -mod=mod -tags sqlite_fts5 -race -v ./...
 
 coverage:
 	@mkdir -p $(COVERAGE_DIR)
-	$(GO) test -race -coverprofile=$(COVERAGE_DIR)/coverage.out -covermode=atomic ./...
+	$(GO) test -mod=mod -tags sqlite_fts5 -race -coverprofile=$(COVERAGE_DIR)/coverage.out -covermode=atomic ./...
 	$(GO) tool cover -html=$(COVERAGE_DIR)/coverage.out -o $(COVERAGE_DIR)/coverage.html
 	@$(GO) tool cover -func=$(COVERAGE_DIR)/coverage.out | grep total | awk '{print "Total coverage: " $$3}'
 
@@ -56,7 +56,7 @@ fmt-check:
 # Run go vet on the codebase
 vet:
 	@echo "Running go vet..."
-	@$(GO) vet ./...
+	@$(GO) vet -mod=mod ./...
 	@echo "✅ go vet passed"
 
 # Run revive linter
@@ -64,7 +64,7 @@ revive:
 	@echo "Running revive linter..."
 	@if [ ! -f $(GOBIN)/revive ]; then \
 		echo "revive not found. Installing..."; \
-		$(GO) install github.com/mgechev/revive@latest; \
+		$(GO) install -mod=mod github.com/mgechev/revive@latest; \
 	fi
 	@$(GOBIN)/revive ./...
 	@echo "✅ Revive passed - no issues found!"
@@ -74,9 +74,9 @@ gosec:
 	@echo "Running security scanner (gosec)..."
 	@if [ ! -f $(GOBIN)/gosec ]; then \
 		echo "gosec not found. Installing..."; \
-		$(GO) install github.com/securego/gosec/v2/cmd/gosec@latest; \
+		$(GO) install -mod=mod github.com/securego/gosec/v2/cmd/gosec@latest; \
 	fi
-	@$(GOBIN)/gosec ./...
+	@GOFLAGS=-mod=mod $(GOBIN)/gosec ./...
 	@echo "✅ Security scan passed - no issues found!"
 
 lint: fmt-check vet revive gosec

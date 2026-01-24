@@ -1,7 +1,7 @@
 # Chromerang Specification
 
 ## Project Overview
-Chromerang is a high-performance Go daemon that indexes Google Chrome history and page content to provide just-in-time local search. It uses a hybrid ranking model that combines FTS5, vector similarity (sqlite-vec), and frecency. The daemon monitors Chrome's History SQLite database, safely copies it to bypass locks, extracts and cleans page content, generates embeddings locally with chromem-go, and persists all results in a local SQLite index.
+Chromerang is a high-performance Go daemon that indexes Google Chrome history and page content to provide just-in-time local search. It uses a hybrid ranking model that combines FTS5, vector similarity (sqlite-vec), and frecency. The daemon monitors Chrome's History SQLite database, safely copies it to bypass locks, extracts and cleans page content, generates embeddings locally with an in-process ggml/llama.cpp runtime using a GGUF model file, and persists all results in a local SQLite index.
 
 ## Goals
 - Fast local search over recent and relevant browsing history.
@@ -124,7 +124,7 @@ Weights: title has higher weight than body during search.
 Maintain FTS content via triggers or explicit `INSERT INTO fts_idx(rowid, title, body)` after `entries` updates.
 
 ### vec_idx (sqlite-vec)
-Stores 384-dimensional embeddings aligned with `all-MiniLM-L6-v2`.
+Stores 384-dimensional embeddings aligned with `bge-small-en-v1.5`.
 
 ```sql
 CREATE VIRTUAL TABLE IF NOT EXISTS vec_idx USING vec0(
@@ -166,8 +166,8 @@ Pipeline: **Discovery -> Safe Copy -> Two-Stage Extraction -> Embedding -> Persi
    - Sanitize with bluemonday to plain text.
 
 4) **Embedding**
-   - Generate 384-dim embedding via chromem-go.
-   - Model: `all-MiniLM-L6-v2` (local, Go-native).
+   - Generate 384-dim embedding via ggml/llama.cpp using a local GGUF file.
+   - Default model: `bge-small-en-v1.5` quantized (Q4_K_M).
    - On failure, skip vector insert and keep `has_embedding=0` for that entry.
 
 5) **Persistence**
@@ -180,7 +180,7 @@ Pipeline: **Discovery -> Safe Copy -> Two-Stage Extraction -> Embedding -> Persi
 
 ## Search & Ranking Algorithm
 ### Query Flow
-1) Generate query embedding via chromem-go.
+1) Generate query embedding via ggml/llama.cpp.
 2) Run FTS query against `fts_idx`.
 3) Run vector search against `vec_idx` for entries where `has_embedding=1`.
 4) Merge candidate sets by URL/rowid.
@@ -552,7 +552,9 @@ Keys:
 - `max_concurrent_fetches`: default `3`
 - `max_index_bytes`: default `1073741824`
 - `max_age_days`: default `90`
-- `model_name`: default `all-MiniLM-L6-v2`
+- `model_path`: default `~/.chromerang/models/bge-small-en-v1.5-q4_k_m.gguf`
+- `model_url`: default `https://huggingface.co/CompendiumLabs/bge-small-en-v1.5-gguf/resolve/main/bge-small-en-v1.5-q4_k_m.gguf`
+- `model_download`: default `true`
 - `enable_http_fetch`: default `false`
 - `enable_cache_read`: default `true`
 - `frecency_scale`: default `2.0`
@@ -575,8 +577,8 @@ Keys:
 - All timestamps stored as Unix epoch seconds.
 - Daemon should handle model load failures gracefully and continue with FTS-only indexing until embeddings are available.
 - Handle SIGINT/SIGTERM: stop scheduling new work, flush the queue, and close DB connections.
-- First run: create `~/.chromerang/`, initialize schema, set `last_sync_ts=0`, and warm the model cache.
-- Model download/first-load: if model files are missing, download once, log progress, and allow running in FTS-only mode if download is disabled or fails.
+- First run: create `~/.chromerang/`, initialize schema, set `last_sync_ts=0`, and verify the GGUF model file is available.
+- Model download/first-load: if the GGUF file is missing, download once, log progress, and allow running in FTS-only mode if download is disabled or fails.
 
 ## Observability (Minimal)
 - Structured logs with levels (INFO/WARN/ERROR), written locally only.

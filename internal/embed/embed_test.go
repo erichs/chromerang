@@ -1,51 +1,29 @@
 package embed
 
 import (
+	"os"
 	"testing"
+
+	"github.com/erichs/chromerang/internal/config"
 )
 
 func TestConstants(t *testing.T) {
-	if DefaultModel == "" {
-		t.Error("DefaultModel should not be empty")
-	}
-
-	if DefaultModel != "all-MiniLM-L6-v2" {
-		t.Errorf("DefaultModel = %q, want %q", DefaultModel, "all-MiniLM-L6-v2")
-	}
-
 	if EmbeddingDimension != 384 {
 		t.Errorf("EmbeddingDimension = %d, want %d", EmbeddingDimension, 384)
 	}
 }
 
-func TestNew(t *testing.T) {
-	e, err := New(DefaultModel)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	defer e.Close()
-
-	if e.ModelName() != DefaultModel {
-		t.Errorf("ModelName() = %q, want %q", e.ModelName(), DefaultModel)
-	}
-}
-
-func TestNewWithCustomModel(t *testing.T) {
-	// Note: The library only supports all-MiniLM-L6-v2, but we store the name
-	customModel := "custom-model"
-	e, err := New(customModel)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	defer e.Close()
-
-	if e.ModelName() != customModel {
-		t.Errorf("ModelName() = %q, want %q", e.ModelName(), customModel)
-	}
-}
-
 func TestEmbed(t *testing.T) {
-	e, err := New(DefaultModel)
+	modelPath := os.Getenv("CHROMERANG_GGML_MODEL")
+	if os.Getenv("CHROMERANG_GGML_TEST") == "" || modelPath == "" {
+		t.Skip("set CHROMERANG_GGML_TEST=1 and CHROMERANG_GGML_MODEL=/path/to/model.gguf")
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.ModelDownload = false
+	cfg.ModelPath = modelPath
+
+	e, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -74,7 +52,16 @@ func TestEmbed(t *testing.T) {
 }
 
 func TestEmbedDeterministic(t *testing.T) {
-	e, err := New(DefaultModel)
+	modelPath := os.Getenv("CHROMERANG_GGML_MODEL")
+	if os.Getenv("CHROMERANG_GGML_TEST") == "" || modelPath == "" {
+		t.Skip("set CHROMERANG_GGML_TEST=1 and CHROMERANG_GGML_MODEL=/path/to/model.gguf")
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.ModelDownload = false
+	cfg.ModelPath = modelPath
+
+	e, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -102,7 +89,16 @@ func TestEmbedDeterministic(t *testing.T) {
 }
 
 func TestEmbedDifferentText(t *testing.T) {
-	e, err := New(DefaultModel)
+	modelPath := os.Getenv("CHROMERANG_GGML_MODEL")
+	if os.Getenv("CHROMERANG_GGML_TEST") == "" || modelPath == "" {
+		t.Skip("set CHROMERANG_GGML_TEST=1 and CHROMERANG_GGML_MODEL=/path/to/model.gguf")
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.ModelDownload = false
+	cfg.ModelPath = modelPath
+
+	e, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -132,7 +128,16 @@ func TestEmbedDifferentText(t *testing.T) {
 }
 
 func TestEmbedBatch(t *testing.T) {
-	e, err := New(DefaultModel)
+	modelPath := os.Getenv("CHROMERANG_GGML_MODEL")
+	if os.Getenv("CHROMERANG_GGML_TEST") == "" || modelPath == "" {
+		t.Skip("set CHROMERANG_GGML_TEST=1 and CHROMERANG_GGML_MODEL=/path/to/model.gguf")
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.ModelDownload = false
+	cfg.ModelPath = modelPath
+
+	e, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -160,25 +165,29 @@ func TestEmbedBatch(t *testing.T) {
 	}
 }
 
-func TestClose(t *testing.T) {
-	e, err := New(DefaultModel)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
+func TestNewMissingModel(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.ModelDownload = false
+	cfg.ModelPath = "nonexistent.gguf"
 
-	// First close should succeed
-	if err := e.Close(); err != nil {
-		t.Errorf("Close() error = %v", err)
-	}
-
-	// Second close should be idempotent
-	if err := e.Close(); err != nil {
-		t.Errorf("Second Close() error = %v", err)
+	e, err := New(cfg)
+	if err == nil {
+		defer e.Close()
+		t.Fatal("New() expected error for missing model")
 	}
 }
 
 func TestEmbedAfterClose(t *testing.T) {
-	e, err := New(DefaultModel)
+	modelPath := os.Getenv("CHROMERANG_GGML_MODEL")
+	if os.Getenv("CHROMERANG_GGML_TEST") == "" || modelPath == "" {
+		t.Skip("set CHROMERANG_GGML_TEST=1 and CHROMERANG_GGML_MODEL=/path/to/model.gguf")
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.ModelDownload = false
+	cfg.ModelPath = modelPath
+
+	e, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -192,7 +201,16 @@ func TestEmbedAfterClose(t *testing.T) {
 }
 
 func TestEmbedBatchAfterClose(t *testing.T) {
-	e, err := New(DefaultModel)
+	modelPath := os.Getenv("CHROMERANG_GGML_MODEL")
+	if os.Getenv("CHROMERANG_GGML_TEST") == "" || modelPath == "" {
+		t.Skip("set CHROMERANG_GGML_TEST=1 and CHROMERANG_GGML_MODEL=/path/to/model.gguf")
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.ModelDownload = false
+	cfg.ModelPath = modelPath
+
+	e, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -206,25 +224,37 @@ func TestEmbedBatchAfterClose(t *testing.T) {
 }
 
 func TestEmbedEmptyText(t *testing.T) {
-	e, err := New(DefaultModel)
+	modelPath := os.Getenv("CHROMERANG_GGML_MODEL")
+	if os.Getenv("CHROMERANG_GGML_TEST") == "" || modelPath == "" {
+		t.Skip("set CHROMERANG_GGML_TEST=1 and CHROMERANG_GGML_MODEL=/path/to/model.gguf")
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.ModelDownload = false
+	cfg.ModelPath = modelPath
+
+	e, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
 	defer e.Close()
 
-	// Empty text should still produce an embedding
-	embedding, err := e.Embed("")
-	if err != nil {
-		t.Fatalf("Embed() error = %v", err)
-	}
-
-	if len(embedding) != EmbeddingDimension {
-		t.Errorf("Embedding length = %d, want %d", len(embedding), EmbeddingDimension)
+	if _, err := e.Embed(""); err == nil {
+		t.Fatal("Embed() expected error for empty text")
 	}
 }
 
 func BenchmarkEmbed(b *testing.B) {
-	e, err := New(DefaultModel)
+	modelPath := os.Getenv("CHROMERANG_GGML_MODEL")
+	if os.Getenv("CHROMERANG_GGML_TEST") == "" || modelPath == "" {
+		b.Skip("set CHROMERANG_GGML_TEST=1 and CHROMERANG_GGML_MODEL=/path/to/model.gguf")
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.ModelDownload = false
+	cfg.ModelPath = modelPath
+
+	e, err := New(cfg)
 	if err != nil {
 		b.Fatalf("New() error = %v", err)
 	}
@@ -242,7 +272,16 @@ func BenchmarkEmbed(b *testing.B) {
 }
 
 func BenchmarkEmbedBatch(b *testing.B) {
-	e, err := New(DefaultModel)
+	modelPath := os.Getenv("CHROMERANG_GGML_MODEL")
+	if os.Getenv("CHROMERANG_GGML_TEST") == "" || modelPath == "" {
+		b.Skip("set CHROMERANG_GGML_TEST=1 and CHROMERANG_GGML_MODEL=/path/to/model.gguf")
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.ModelDownload = false
+	cfg.ModelPath = modelPath
+
+	e, err := New(cfg)
 	if err != nil {
 		b.Fatalf("New() error = %v", err)
 	}

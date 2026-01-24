@@ -76,5 +76,13 @@ func Migrate(db *DB) error {
 		}
 	}
 
+	if val, err := GetState(db, "last_sync_ts"); err != nil {
+		return err
+	} else if val == "" {
+		if err := SetLastSyncTS(db, 0); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }

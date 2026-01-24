@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -21,11 +22,12 @@ import (
 
 // Indexer handles the indexing pipeline.
 type Indexer struct {
-	cfg        *config.Config
-	db         *db.DB
-	embedder   *embed.Embedder
-	cache      *cache.Reader
-	httpClient *http.Client
+	cfg         *config.Config
+	db          *db.DB
+	embedder    *embed.Embedder
+	cache       *cache.Reader
+	httpClient  *http.Client
+	domainLimit *domainLimiter
 
 	mu      sync.Mutex
 	running bool
@@ -65,7 +67,8 @@ func New(cfg *config.Config, database *db.DB, embedder *embed.Embedder) (*Indexe
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
 		},
-		stopCh: make(chan struct{}),
+		domainLimit: newDomainLimiter(cfg.PerDomainRPS, 2),
+		stopCh:      make(chan struct{}),
 	}, nil
 }
 
@@ -211,7 +214,7 @@ func (idx *Indexer) indexVisit(ctx context.Context, visit chrome.Visit) error {
 
 	if needsRefresh {
 		// Try to fetch content
-		html, err := idx.fetchContent(visit.URL)
+		html, err := idx.fetchContent(ctx, visit.URL)
 		if err == nil && html != "" {
 			extractedTitle, extractedBody, _ := extract.Extract(html, visit.URL)
 			if extractedTitle != "" {
@@ -253,26 +256,34 @@ func (idx *Indexer) indexVisit(ctx context.Context, visit chrome.Visit) error {
 			idx.stats.EmbeddingErrors++
 			idx.stats.mu.Unlock()
 			log.Printf("Embedding error for %s: %v", visit.URL, err)
-			db.SetHasEmbedding(idx.db, entryID, false)
+			if err := db.SetHasEmbedding(idx.db, entryID, false); err != nil {
+				log.Printf("SetHasEmbedding(false) error for %s: %v", visit.URL, err)
+			}
 		} else {
 			if err := db.UpsertVec(idx.db, entryID, embedding); err != nil {
 				log.Printf("Vector insert error for %s: %v", visit.URL, err)
-				db.SetHasEmbedding(idx.db, entryID, false)
+				if err := db.SetHasEmbedding(idx.db, entryID, false); err != nil {
+					log.Printf("SetHasEmbedding(false) error for %s: %v", visit.URL, err)
+				}
 			} else {
-				db.SetHasEmbedding(idx.db, entryID, true)
+				if err := db.SetHasEmbedding(idx.db, entryID, true); err != nil {
+					log.Printf("SetHasEmbedding(true) error for %s: %v", visit.URL, err)
+				}
 			}
 		}
 	} else if body == "" {
-		db.SetHasEmbedding(idx.db, entryID, false)
+		if err := db.SetHasEmbedding(idx.db, entryID, false); err != nil {
+			log.Printf("SetHasEmbedding(false) error for %s: %v", visit.URL, err)
+		}
 	}
 
 	return nil
 }
 
-func (idx *Indexer) fetchContent(url string) (string, error) {
+func (idx *Indexer) fetchContent(ctx context.Context, targetURL string) (string, error) {
 	// Try cache first
 	if idx.cache != nil {
-		data, err := idx.cache.Get(url)
+		data, err := idx.cache.Get(targetURL)
 		if err == nil && data != nil {
 			idx.stats.mu.Lock()
 			idx.stats.CacheHits++
@@ -286,14 +297,24 @@ func (idx *Indexer) fetchContent(url string) (string, error) {
 
 	// Fall back to HTTP if enabled
 	if idx.cfg.EnableHTTPFetch {
-		return idx.httpFetch(url)
+		return idx.httpFetch(ctx, targetURL)
 	}
 
 	return "", nil
 }
 
-func (idx *Indexer) httpFetch(url string) (string, error) {
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+func (idx *Indexer) httpFetch(ctx context.Context, targetURL string) (string, error) {
+	parsed, err := url.Parse(targetURL)
+	if err != nil {
+		return "", err
+	}
+	if idx.domainLimit != nil {
+		if err := idx.domainLimit.wait(ctx, parsed.Hostname()); err != nil {
+			return "", err
+		}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return "", err
 	}

@@ -12,10 +12,10 @@ import (
 )
 
 var (
-	pruneMaxAgeDays   int
-	pruneMinFrecency  float64
-	pruneMaxBytes     int64
-	pruneDryRun       bool
+	pruneMaxAgeDays  int
+	pruneMinFrecency float64
+	pruneMaxBytes    int64
+	pruneDryRun      bool
 )
 
 var pruneCmd = &cobra.Command{

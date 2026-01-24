@@ -70,10 +70,10 @@ func TestNewSearcher(t *testing.T) {
 
 func TestNewSearcherWithCustomConfig(t *testing.T) {
 	cfg := &Config{
-		WeightFTS:     0.6,
-		WeightVec:     0.3,
+		WeightFTS:      0.6,
+		WeightVec:      0.3,
 		WeightFrecency: 0.1,
-		FrecencyScale: 3.0,
+		FrecencyScale:  3.0,
 	}
 
 	s := New(nil, nil, cfg)
@@ -104,10 +104,10 @@ func TestConstants(t *testing.T) {
 
 func TestConfigStruct(t *testing.T) {
 	cfg := Config{
-		WeightFTS:     0.5,
-		WeightVec:     0.3,
+		WeightFTS:      0.5,
+		WeightVec:      0.3,
 		WeightFrecency: 0.2,
-		FrecencyScale: 2.5,
+		FrecencyScale:  2.5,
 	}
 
 	if cfg.WeightFTS != 0.5 {

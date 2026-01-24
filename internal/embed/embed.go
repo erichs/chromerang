@@ -2,77 +2,89 @@ package embed
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 
-	minilm "github.com/clems4ever/all-minilm-l6-v2-go/all_minilm_l6_v2"
+	"github.com/erichs/chromerang/internal/config"
+	"github.com/erichs/chromerang/internal/embed/ggml"
 )
 
 const (
-	// DefaultModel is the default embedding model.
-	DefaultModel = "all-MiniLM-L6-v2"
-
-	// EmbeddingDimension is the output dimension for all-MiniLM-L6-v2.
+	// EmbeddingDimension is the output dimension for bge-small-en-v1.5.
 	EmbeddingDimension = 384
 )
 
-// Embedder generates text embeddings using a local all-MiniLM-L6-v2 model.
-// All processing happens locally - no external API calls.
+// Embedder generates text embeddings using ggml/llama.cpp.
 type Embedder struct {
 	mu        sync.RWMutex
-	model     *minilm.Model
+	impl      *ggml.Embedder
 	closed    bool
-	modelName string
+	modelPath string
 }
 
-// New creates a new Embedder with the specified model.
-// Currently only supports all-MiniLM-L6-v2 (the default).
-func New(modelName string) (*Embedder, error) {
-	model, err := minilm.NewModel()
+// New creates a new Embedder using the provided config.
+func New(cfg *config.Config) (*Embedder, error) {
+	if cfg == nil {
+		return nil, errors.New("config is required")
+	}
+
+	modelPath, err := ggml.EnsureModelFile(cfg)
 	if err != nil {
 		return nil, err
 	}
 
+	impl, err := ggml.New(ggml.Config{
+		ModelPath:    modelPath,
+		UseMmap:      true,
+		UseMlock:     false,
+		NumGpuLayers: 0,
+		MainGpu:      0,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("init ggml embedder: %w", err)
+	}
+
 	return &Embedder{
-		model:     model,
-		modelName: modelName,
+		impl:      impl,
+		modelPath: modelPath,
 	}, nil
 }
 
 // Embed generates an embedding for the given text.
-// Processing is done entirely locally with no network calls.
 func (e *Embedder) Embed(text string) ([]float32, error) {
 	e.mu.RLock()
 	if e.closed {
 		e.mu.RUnlock()
 		return nil, errors.New("embedder is closed")
 	}
-	model := e.model
+	impl := e.impl
 	e.mu.RUnlock()
 
-	embedding, err := model.Compute(text)
+	embedding, err := impl.Embed(text)
 	if err != nil {
 		return nil, err
 	}
-
 	return embedding, nil
 }
 
-// EmbedBatch generates embeddings for multiple texts efficiently.
-// Uses batch processing for better performance.
+// EmbedBatch generates embeddings for multiple texts.
 func (e *Embedder) EmbedBatch(texts []string) ([][]float32, error) {
 	e.mu.RLock()
 	if e.closed {
 		e.mu.RUnlock()
 		return nil, errors.New("embedder is closed")
 	}
-	model := e.model
+	impl := e.impl
 	e.mu.RUnlock()
 
-	embeddings, err := model.ComputeBatch(texts)
-	if err != nil {
-		return nil, err
+	embeddings := make([][]float32, 0, len(texts))
+	for _, text := range texts {
+		embedding, err := impl.Embed(text)
+		if err != nil {
+			return nil, err
+		}
+		embeddings = append(embeddings, embedding)
 	}
-
 	return embeddings, nil
 }
 
@@ -84,15 +96,18 @@ func (e *Embedder) Close() error {
 	if e.closed {
 		return nil
 	}
-
 	e.closed = true
-	if e.model != nil {
-		e.model.Destroy()
+
+	if e.impl != nil {
+		if err := e.impl.Close(); err != nil {
+			return err
+		}
+		e.impl = nil
 	}
 	return nil
 }
 
-// ModelName returns the model name.
-func (e *Embedder) ModelName() string {
-	return e.modelName
+// ModelPath returns the GGUF model path in use.
+func (e *Embedder) ModelPath() string {
+	return e.modelPath
 }
