@@ -1,0 +1,323 @@
+package indexer
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/erichs/chromerang/internal/cache"
+	"github.com/erichs/chromerang/internal/chrome"
+	"github.com/erichs/chromerang/internal/config"
+	"github.com/erichs/chromerang/internal/db"
+	"github.com/erichs/chromerang/internal/embed"
+	"github.com/erichs/chromerang/internal/extract"
+)
+
+// Indexer handles the indexing pipeline.
+type Indexer struct {
+	cfg        *config.Config
+	db         *db.DB
+	embedder   *embed.Embedder
+	cache      *cache.Reader
+	httpClient *http.Client
+
+	mu      sync.Mutex
+	running bool
+	stopCh  chan struct{}
+
+	// Counters for observability
+	stats Stats
+}
+
+// Stats holds indexing statistics.
+type Stats struct {
+	mu              sync.RWMutex
+	PagesDiscovered int64
+	PagesIndexed    int64
+	EmbeddingErrors int64
+	CacheHits       int64
+	CacheMisses     int64
+	HTTPFetches     int64
+}
+
+// New creates a new Indexer.
+func New(cfg *config.Config, database *db.DB, embedder *embed.Embedder) (*Indexer, error) {
+	var cacheReader *cache.Reader
+	if cfg.EnableCacheRead {
+		var err error
+		cacheReader, err = cache.NewDefault()
+		if err != nil {
+			log.Printf("Cache reader disabled: %v", err)
+		}
+	}
+
+	return &Indexer{
+		cfg:      cfg,
+		db:       database,
+		embedder: embedder,
+		cache:    cacheReader,
+		httpClient: &http.Client{
+			Timeout: 30 * time.Second,
+		},
+		stopCh: make(chan struct{}),
+	}, nil
+}
+
+// Start begins the indexing background loop.
+func (idx *Indexer) Start() {
+	idx.mu.Lock()
+	if idx.running {
+		idx.mu.Unlock()
+		return
+	}
+	idx.running = true
+	idx.mu.Unlock()
+
+	go idx.loop()
+}
+
+// Stop stops the indexing loop.
+func (idx *Indexer) Stop() {
+	idx.mu.Lock()
+	if !idx.running {
+		idx.mu.Unlock()
+		return
+	}
+	idx.running = false
+	idx.mu.Unlock()
+
+	close(idx.stopCh)
+}
+
+// GetStats returns current statistics.
+func (idx *Indexer) GetStats() Stats {
+	idx.stats.mu.RLock()
+	defer idx.stats.mu.RUnlock()
+	return Stats{
+		PagesDiscovered: idx.stats.PagesDiscovered,
+		PagesIndexed:    idx.stats.PagesIndexed,
+		EmbeddingErrors: idx.stats.EmbeddingErrors,
+		CacheHits:       idx.stats.CacheHits,
+		CacheMisses:     idx.stats.CacheMisses,
+		HTTPFetches:     idx.stats.HTTPFetches,
+	}
+}
+
+// RunOnce performs a single indexing cycle.
+func (idx *Indexer) RunOnce(ctx context.Context) error {
+	// Get last sync timestamp
+	lastSyncTS, err := db.GetLastSyncTS(idx.db)
+	if err != nil {
+		return fmt.Errorf("failed to get last sync timestamp: %w", err)
+	}
+
+	// Discover recent visits
+	visits, err := chrome.GetRecentVisits(lastSyncTS)
+	if err != nil {
+		return fmt.Errorf("failed to get recent visits: %w", err)
+	}
+
+	idx.stats.mu.Lock()
+	idx.stats.PagesDiscovered += int64(len(visits))
+	idx.stats.mu.Unlock()
+
+	if len(visits) == 0 {
+		return nil
+	}
+
+	// Process visits with concurrency limit
+	sem := make(chan struct{}, idx.cfg.MaxConcurrentFetches)
+	var wg sync.WaitGroup
+	var maxVisitTS int64
+
+	for _, visit := range visits {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		if visit.VisitedTS > maxVisitTS {
+			maxVisitTS = visit.VisitedTS
+		}
+
+		wg.Add(1)
+		sem <- struct{}{}
+
+		go func(v chrome.Visit) {
+			defer wg.Done()
+			defer func() { <-sem }()
+
+			if err := idx.indexVisit(ctx, v); err != nil {
+				log.Printf("Error indexing %s: %v", v.URL, err)
+			}
+		}(visit)
+	}
+
+	wg.Wait()
+
+	// Update last sync timestamp
+	if maxVisitTS > 0 {
+		if err := db.SetLastSyncTS(idx.db, maxVisitTS); err != nil {
+			return fmt.Errorf("failed to update last sync timestamp: %w", err)
+		}
+	}
+
+	return nil
+}
+
+func (idx *Indexer) loop() {
+	ticker := time.NewTicker(time.Duration(idx.cfg.PollIntervalMinutes) * time.Minute)
+	defer ticker.Stop()
+
+	// Run immediately on start
+	ctx := context.Background()
+	if err := idx.RunOnce(ctx); err != nil {
+		log.Printf("Indexing error: %v", err)
+	}
+
+	for {
+		select {
+		case <-idx.stopCh:
+			return
+		case <-ticker.C:
+			if err := idx.RunOnce(ctx); err != nil {
+				log.Printf("Indexing error: %v", err)
+			}
+		}
+	}
+}
+
+func (idx *Indexer) indexVisit(ctx context.Context, visit chrome.Visit) error {
+	now := time.Now().Unix()
+
+	// Check if entry exists and if refresh is needed
+	entry, err := db.GetEntryByURL(idx.db, visit.URL)
+	if err != nil {
+		return err
+	}
+
+	refreshHours := int64(idx.cfg.ContentRefreshHours) * 3600
+	needsRefresh := entry == nil || (now-entry.LastIndexTS) > refreshHours
+
+	var body, contentHash string
+	var title string = visit.Title
+
+	if needsRefresh {
+		// Try to fetch content
+		html, err := idx.fetchContent(visit.URL)
+		if err == nil && html != "" {
+			extractedTitle, extractedBody, _ := extract.Extract(html, visit.URL)
+			if extractedTitle != "" {
+				title = extractedTitle
+			}
+			body = extractedBody
+		}
+
+		// Calculate content hash
+		if body != "" {
+			hash := sha256.Sum256([]byte(body))
+			contentHash = hex.EncodeToString(hash[:])
+		} else {
+			hash := sha256.Sum256([]byte(""))
+			contentHash = hex.EncodeToString(hash[:])
+		}
+	} else {
+		// Reuse existing body and hash
+		body = entry.Body
+		contentHash = entry.ContentHash
+	}
+
+	// Upsert entry
+	entryID, err := db.UpsertEntry(idx.db, visit.URL, title, body, contentHash, visit.VisitedTS)
+	if err != nil {
+		return fmt.Errorf("failed to upsert entry: %w", err)
+	}
+
+	idx.stats.mu.Lock()
+	idx.stats.PagesIndexed++
+	idx.stats.mu.Unlock()
+
+	// Generate embedding if body is non-empty and (hash changed or refresh due)
+	hashChanged := entry == nil || entry.ContentHash != contentHash
+	if body != "" && (hashChanged || needsRefresh) && idx.embedder != nil {
+		embedding, err := idx.embedder.Embed(body)
+		if err != nil {
+			idx.stats.mu.Lock()
+			idx.stats.EmbeddingErrors++
+			idx.stats.mu.Unlock()
+			log.Printf("Embedding error for %s: %v", visit.URL, err)
+			db.SetHasEmbedding(idx.db, entryID, false)
+		} else {
+			if err := db.UpsertVec(idx.db, entryID, embedding); err != nil {
+				log.Printf("Vector insert error for %s: %v", visit.URL, err)
+				db.SetHasEmbedding(idx.db, entryID, false)
+			} else {
+				db.SetHasEmbedding(idx.db, entryID, true)
+			}
+		}
+	} else if body == "" {
+		db.SetHasEmbedding(idx.db, entryID, false)
+	}
+
+	return nil
+}
+
+func (idx *Indexer) fetchContent(url string) (string, error) {
+	// Try cache first
+	if idx.cache != nil {
+		data, err := idx.cache.Get(url)
+		if err == nil && data != nil {
+			idx.stats.mu.Lock()
+			idx.stats.CacheHits++
+			idx.stats.mu.Unlock()
+			return string(data), nil
+		}
+		idx.stats.mu.Lock()
+		idx.stats.CacheMisses++
+		idx.stats.mu.Unlock()
+	}
+
+	// Fall back to HTTP if enabled
+	if idx.cfg.EnableHTTPFetch {
+		return idx.httpFetch(url)
+	}
+
+	return "", nil
+}
+
+func (idx *Indexer) httpFetch(url string) (string, error) {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+
+	req.Header.Set("User-Agent", "Chromerang/0.1")
+
+	resp, err := idx.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+
+	idx.stats.mu.Lock()
+	idx.stats.HTTPFetches++
+	idx.stats.mu.Unlock()
+
+	return string(body), nil
+}

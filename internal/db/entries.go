@@ -1,0 +1,187 @@
+package db
+
+import (
+	"database/sql"
+	"time"
+)
+
+// Entry represents an indexed page.
+type Entry struct {
+	ID           int64
+	URL          string
+	Title        string
+	Body         string
+	ContentHash  string
+	VisitCount   int
+	LastVisitTS  int64
+	FirstVisitTS int64
+	LastIndexTS  int64
+	HasEmbedding bool
+}
+
+// GetEntryByURL retrieves an entry by URL.
+func GetEntryByURL(db *DB, url string) (*Entry, error) {
+	row := db.Reader().QueryRow(`
+		SELECT id, url, title, body, content_hash, visit_count,
+		       last_visit_ts, first_visit_ts, last_index_ts, has_embedding
+		FROM entries WHERE url = ?`, url)
+
+	var e Entry
+	var hasEmbed int
+	err := row.Scan(&e.ID, &e.URL, &e.Title, &e.Body, &e.ContentHash,
+		&e.VisitCount, &e.LastVisitTS, &e.FirstVisitTS, &e.LastIndexTS, &hasEmbed)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	e.HasEmbedding = hasEmbed == 1
+	return &e, nil
+}
+
+// GetEntryByID retrieves an entry by ID.
+func GetEntryByID(db *DB, id int64) (*Entry, error) {
+	row := db.Reader().QueryRow(`
+		SELECT id, url, title, body, content_hash, visit_count,
+		       last_visit_ts, first_visit_ts, last_index_ts, has_embedding
+		FROM entries WHERE id = ?`, id)
+
+	var e Entry
+	var hasEmbed int
+	err := row.Scan(&e.ID, &e.URL, &e.Title, &e.Body, &e.ContentHash,
+		&e.VisitCount, &e.LastVisitTS, &e.FirstVisitTS, &e.LastIndexTS, &hasEmbed)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	e.HasEmbedding = hasEmbed == 1
+	return &e, nil
+}
+
+// UpsertEntry inserts or updates an entry, returning the entry ID.
+func UpsertEntry(db *DB, url, title, body, contentHash string, visitTS int64) (int64, error) {
+	now := time.Now().Unix()
+
+	result, err := db.Writer().Exec(`
+		INSERT INTO entries (url, title, body, content_hash, visit_count, last_visit_ts, first_visit_ts, last_index_ts, has_embedding)
+		VALUES (?, ?, ?, ?, 1, ?, ?, ?, 0)
+		ON CONFLICT(url) DO UPDATE SET
+			title = excluded.title,
+			body = excluded.body,
+			content_hash = excluded.content_hash,
+			visit_count = visit_count + 1,
+			last_visit_ts = excluded.last_visit_ts,
+			last_index_ts = excluded.last_index_ts`,
+		url, title, body, contentHash, visitTS, visitTS, now)
+	if err != nil {
+		return 0, err
+	}
+
+	// Get the ID (either inserted or existing)
+	id, err := result.LastInsertId()
+	if err != nil || id == 0 {
+		// Conflict case - fetch the existing ID
+		entry, err := GetEntryByURL(db, url)
+		if err != nil {
+			return 0, err
+		}
+		if entry != nil {
+			return entry.ID, nil
+		}
+	}
+	return id, nil
+}
+
+// UpdateVisitCount updates the visit count and last visit timestamp.
+func UpdateVisitCount(db *DB, id int64, count int, lastVisitTS int64) error {
+	_, err := db.Writer().Exec(`
+		UPDATE entries SET visit_count = ?, last_visit_ts = ? WHERE id = ?`,
+		count, lastVisitTS, id)
+	return err
+}
+
+// SetHasEmbedding updates the has_embedding flag.
+func SetHasEmbedding(db *DB, id int64, hasEmbedding bool) error {
+	val := 0
+	if hasEmbedding {
+		val = 1
+	}
+	_, err := db.Writer().Exec(`UPDATE entries SET has_embedding = ? WHERE id = ?`, val, id)
+	return err
+}
+
+// GetEntriesForPrune returns entry IDs that should be pruned based on age and frecency.
+func GetEntriesForPrune(db *DB, maxAgeDays int, minFrecency float64) ([]int64, error) {
+	cutoffTS := time.Now().Unix() - int64(maxAgeDays*24*3600)
+
+	rows, err := db.Reader().Query(`
+		SELECT id FROM entries
+		WHERE last_visit_ts < ?
+		OR (
+			(CAST(visit_count AS REAL) / (1.0 + (? - last_visit_ts) / 86400.0)) < ?
+		)`,
+		cutoffTS, time.Now().Unix(), minFrecency)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// DeleteEntries removes entries by ID.
+func DeleteEntries(db *DB, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+
+	tx, err := db.BeginImmediate()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.Prepare("DELETE FROM entries WHERE id = ?")
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for _, id := range ids {
+		if _, err := stmt.Exec(id); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
+}
+
+// CountEntries returns the total number of entries.
+func CountEntries(db *DB) (int64, error) {
+	var count int64
+	err := db.Reader().QueryRow("SELECT COUNT(*) FROM entries").Scan(&count)
+	return count, err
+}
+
+// GetIndexSize returns the database file size in bytes.
+func GetIndexSize(db *DB) (int64, error) {
+	var pageCount, pageSize int64
+	if err := db.Reader().QueryRow("PRAGMA page_count").Scan(&pageCount); err != nil {
+		return 0, err
+	}
+	if err := db.Reader().QueryRow("PRAGMA page_size").Scan(&pageSize); err != nil {
+		return 0, err
+	}
+	return pageCount * pageSize, nil
+}
