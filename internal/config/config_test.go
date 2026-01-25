@@ -20,6 +20,7 @@ func TestDefaultConfig(t *testing.T) {
 		{"MaxConcurrentFetches", cfg.MaxConcurrentFetches, 3},
 		{"MaxIndexBytes", cfg.MaxIndexBytes, int64(1073741824)},
 		{"MaxAgeDays", cfg.MaxAgeDays, 90},
+		{"ChromeProfilePath", cfg.ChromeProfilePath, ""},
 		{"ModelURL", cfg.ModelURL, DefaultModelURL},
 		{"ModelDownload", cfg.ModelDownload, true},
 		{"EnableHTTPFetch", cfg.EnableHTTPFetch, false},

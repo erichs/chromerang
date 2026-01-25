@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -17,6 +18,18 @@ const chromeEpochOffset = 11644473600
 
 // HistoryPath returns the platform-specific Chrome History database path.
 func HistoryPath() (string, error) {
+	return HistoryPathForProfile("")
+}
+
+// HistoryPathForProfile returns the Chrome History path for a profile directory or file path.
+func HistoryPathForProfile(profilePath string) (string, error) {
+	if profilePath != "" {
+		if strings.HasSuffix(profilePath, string(os.PathSeparator)+"History") || filepath.Base(profilePath) == "History" {
+			return profilePath, nil
+		}
+		return filepath.Join(profilePath, "History"), nil
+	}
+
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
@@ -44,7 +57,12 @@ func HistoryPath() (string, error) {
 // SafeCopy copies the Chrome History database to a temp file.
 // Returns the temp path and a cleanup function.
 func SafeCopy() (string, func(), error) {
-	srcPath, err := HistoryPath()
+	return SafeCopyForProfile("")
+}
+
+// SafeCopyForProfile copies the Chrome History database for a profile to a temp file.
+func SafeCopyForProfile(profilePath string) (string, func(), error) {
+	srcPath, err := HistoryPathForProfile(profilePath)
 	if err != nil {
 		return "", nil, err
 	}
@@ -129,7 +147,12 @@ func QueryRecentVisits(dbPath string, sinceTS int64) ([]Visit, error) {
 
 // GetRecentVisits is a convenience function that safely copies and queries.
 func GetRecentVisits(sinceTS int64) ([]Visit, error) {
-	tmpPath, cleanup, err := SafeCopy()
+	return GetRecentVisitsForProfile(sinceTS, "")
+}
+
+// GetRecentVisitsForProfile safely copies and queries a Chrome profile.
+func GetRecentVisitsForProfile(sinceTS int64, profilePath string) ([]Visit, error) {
+	tmpPath, cleanup, err := SafeCopyForProfile(profilePath)
 	if err != nil {
 		return nil, err
 	}

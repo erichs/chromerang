@@ -28,6 +28,11 @@ make
 ./build/chromerang search "distributed tracing"
 ```
 
+Progress check:
+```
+curl http://127.0.0.1:17381/stats
+```
+
 ## Configuration
 Config file: `~/.chromerang/config.json` (optional).
 
@@ -38,6 +43,7 @@ Supported keys and defaults:
 - `max_concurrent_fetches`: `3`
 - `max_index_bytes`: `1073741824` (1 GB)
 - `max_age_days`: `90`
+- `chrome_profile_path`: empty (uses Chrome Default profile)
 - `model_path`: `~/.chromerang/models/bge-small-en-v1.5-q4_k_m.gguf`
 - `model_url`: `https://huggingface.co/CompendiumLabs/bge-small-en-v1.5-gguf/resolve/main/bge-small-en-v1.5-q4_k_m.gguf`
 - `model_download`: `true`

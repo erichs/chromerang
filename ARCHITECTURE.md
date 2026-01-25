@@ -47,6 +47,7 @@ Search uses vector queries only if:
 
 ## API
 - `GET /health` returns status, version, index size, entries count.
+- `GET /stats` returns indexing counters and vector totals (embedded entries, vec rows).
 - `GET /search` returns ranked results in JSON or human format.
 - `POST /prune` applies age and size-based retention.
 
@@ -57,6 +58,7 @@ Search uses vector queries only if:
 
 ## Configuration
 Configuration is read from `~/.chromerang/config.json`. Defaults are set in `internal/config` and cover API bind, polling, size caps, model paths, and rate limits.
+Use `chrome_profile_path` to point at a non-default Chrome profile directory.
 
 ## Operational Notes
 - The daemon runs indexing immediately at startup, then on a fixed interval.

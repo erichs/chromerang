@@ -14,6 +14,7 @@ type Config struct {
 	MaxConcurrentFetches int     `json:"max_concurrent_fetches"`
 	MaxIndexBytes        int64   `json:"max_index_bytes"`
 	MaxAgeDays           int     `json:"max_age_days"`
+	ChromeProfilePath    string  `json:"chrome_profile_path"`
 	ModelPath            string  `json:"model_path"`
 	ModelURL             string  `json:"model_url"`
 	ModelDownload        bool    `json:"model_download"`
@@ -40,6 +41,7 @@ func DefaultConfig() *Config {
 		MaxConcurrentFetches: 3,
 		MaxIndexBytes:        1073741824, // 1 GB
 		MaxAgeDays:           90,
+		ChromeProfilePath:    "",
 		ModelPath:            modelPath,
 		ModelURL:             DefaultModelURL,
 		ModelDownload:        true,

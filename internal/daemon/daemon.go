@@ -71,7 +71,22 @@ func New(cfg *config.Config) (*Daemon, error) {
 	}
 
 	// Create API server
-	apiServer := api.New(cfg, database, embedder)
+	statsProvider := func() api.IndexerStats {
+		if idx == nil {
+			return api.IndexerStats{}
+		}
+		stats := idx.GetStats()
+		return api.IndexerStats{
+			PagesDiscovered: stats.PagesDiscovered,
+			PagesIndexed:    stats.PagesIndexed,
+			EmbeddingErrors: stats.EmbeddingErrors,
+			CacheHits:       stats.CacheHits,
+			CacheMisses:     stats.CacheMisses,
+			HTTPFetches:     stats.HTTPFetches,
+		}
+	}
+
+	apiServer := api.New(cfg, database, embedder, statsProvider)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Daemon{

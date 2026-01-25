@@ -53,7 +53,7 @@ func New(cfg *config.Config, database *db.DB, embedder *embed.Embedder) (*Indexe
 	var cacheReader *cache.Reader
 	if cfg.EnableCacheRead {
 		var err error
-		cacheReader, err = cache.NewDefault()
+		cacheReader, err = cache.NewFromProfilePath(cfg.ChromeProfilePath)
 		if err != nil {
 			log.Printf("Cache reader disabled: %v", err)
 		}
@@ -114,6 +114,8 @@ func (idx *Indexer) GetStats() Stats {
 
 // RunOnce performs a single indexing cycle.
 func (idx *Indexer) RunOnce(ctx context.Context) error {
+	runTS := time.Now().Unix()
+
 	// Get last sync timestamp
 	lastSyncTS, err := db.GetLastSyncTS(idx.db)
 	if err != nil {
@@ -121,7 +123,7 @@ func (idx *Indexer) RunOnce(ctx context.Context) error {
 	}
 
 	// Discover recent visits
-	visits, err := chrome.GetRecentVisits(lastSyncTS)
+	visits, err := chrome.GetRecentVisitsForProfile(lastSyncTS, idx.cfg.ChromeProfilePath)
 	if err != nil {
 		return fmt.Errorf("failed to get recent visits: %w", err)
 	}
@@ -131,6 +133,9 @@ func (idx *Indexer) RunOnce(ctx context.Context) error {
 	idx.stats.mu.Unlock()
 
 	if len(visits) == 0 {
+		if err := db.SetLastIndexTS(idx.db, runTS); err != nil {
+			return fmt.Errorf("failed to update last index timestamp: %w", err)
+		}
 		return nil
 	}
 
@@ -170,6 +175,10 @@ func (idx *Indexer) RunOnce(ctx context.Context) error {
 		if err := db.SetLastSyncTS(idx.db, maxVisitTS); err != nil {
 			return fmt.Errorf("failed to update last sync timestamp: %w", err)
 		}
+	}
+
+	if err := db.SetLastIndexTS(idx.db, runTS); err != nil {
+		return fmt.Errorf("failed to update last index timestamp: %w", err)
 	}
 
 	return nil
@@ -249,7 +258,7 @@ func (idx *Indexer) indexVisit(ctx context.Context, visit chrome.Visit) error {
 
 	// Generate embedding if body is non-empty and (hash changed or refresh due)
 	hashChanged := entry == nil || entry.ContentHash != contentHash
-	if body != "" && (hashChanged || needsRefresh) && idx.embedder != nil {
+	if body != "" && (hashChanged || needsRefresh) && idx.embedder != nil && idx.db.HasVecSupport() {
 		embedding, err := idx.embedder.Embed(body)
 		if err != nil {
 			idx.stats.mu.Lock()
@@ -271,7 +280,7 @@ func (idx *Indexer) indexVisit(ctx context.Context, visit chrome.Visit) error {
 				}
 			}
 		}
-	} else if body == "" {
+	} else if body == "" || !idx.db.HasVecSupport() {
 		if err := db.SetHasEmbedding(idx.db, entryID, false); err != nil {
 			log.Printf("SetHasEmbedding(false) error for %s: %v", visit.URL, err)
 		}

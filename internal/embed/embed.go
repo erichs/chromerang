@@ -3,6 +3,7 @@ package embed
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 
 	"github.com/erichs/chromerang/internal/config"
@@ -64,6 +65,7 @@ func (e *Embedder) Embed(text string) ([]float32, error) {
 	if err != nil {
 		return nil, err
 	}
+	normalizeEmbedding(embedding)
 	return embedding, nil
 }
 
@@ -83,9 +85,24 @@ func (e *Embedder) EmbedBatch(texts []string) ([][]float32, error) {
 		if err != nil {
 			return nil, err
 		}
+		normalizeEmbedding(embedding)
 		embeddings = append(embeddings, embedding)
 	}
 	return embeddings, nil
+}
+
+func normalizeEmbedding(embedding []float32) {
+	var sum float64
+	for _, v := range embedding {
+		sum += float64(v * v)
+	}
+	if sum == 0 {
+		return
+	}
+	inv := 1.0 / float32(math.Sqrt(sum))
+	for i := range embedding {
+		embedding[i] *= inv
+	}
 }
 
 // Close releases resources.

@@ -184,7 +184,7 @@ func TestMinFunc(t *testing.T) {
 
 func TestNewServer(t *testing.T) {
 	cfg := config.DefaultConfig()
-	s := New(cfg, nil, nil)
+	s := New(cfg, nil, nil, nil)
 
 	if s == nil {
 		t.Fatal("New() returned nil")
@@ -199,7 +199,7 @@ func TestNewServer(t *testing.T) {
 
 func TestHealthEndpoint_WrongMethod(t *testing.T) {
 	cfg := config.DefaultConfig()
-	s := New(cfg, nil, nil)
+	s := New(cfg, nil, nil, nil)
 
 	req := httptest.NewRequest(http.MethodPost, "/health", nil)
 	w := httptest.NewRecorder()
@@ -213,7 +213,7 @@ func TestHealthEndpoint_WrongMethod(t *testing.T) {
 
 func TestSearchEndpoint_MissingQuery(t *testing.T) {
 	cfg := config.DefaultConfig()
-	s := New(cfg, nil, nil)
+	s := New(cfg, nil, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/search", nil)
 	w := httptest.NewRecorder()
@@ -236,7 +236,7 @@ func TestSearchEndpoint_MissingQuery(t *testing.T) {
 
 func TestSearchEndpoint_WrongMethod(t *testing.T) {
 	cfg := config.DefaultConfig()
-	s := New(cfg, nil, nil)
+	s := New(cfg, nil, nil, nil)
 
 	req := httptest.NewRequest(http.MethodPost, "/search", nil)
 	w := httptest.NewRecorder()
@@ -250,7 +250,7 @@ func TestSearchEndpoint_WrongMethod(t *testing.T) {
 
 func TestPruneEndpoint_WrongMethod(t *testing.T) {
 	cfg := config.DefaultConfig()
-	s := New(cfg, nil, nil)
+	s := New(cfg, nil, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/prune", nil)
 	w := httptest.NewRecorder()
@@ -265,7 +265,7 @@ func TestPruneEndpoint_WrongMethod(t *testing.T) {
 func TestMiddleware_AuthCheck(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.APIAuthToken = "secret-token"
-	s := New(cfg, nil, nil)
+	s := New(cfg, nil, nil, nil)
 
 	handler := s.withMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -304,7 +304,7 @@ func TestMiddleware_AuthCheck(t *testing.T) {
 func TestMiddleware_NoAuth(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.APIAuthToken = ""
-	s := New(cfg, nil, nil)
+	s := New(cfg, nil, nil, nil)
 
 	handler := s.withMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -321,7 +321,7 @@ func TestMiddleware_NoAuth(t *testing.T) {
 
 func TestWriteError(t *testing.T) {
 	cfg := config.DefaultConfig()
-	s := New(cfg, nil, nil)
+	s := New(cfg, nil, nil, nil)
 
 	w := httptest.NewRecorder()
 	s.writeError(w, http.StatusBadRequest, "test_code", "test message")
@@ -347,7 +347,7 @@ func TestWriteError(t *testing.T) {
 
 func TestWriteJSON(t *testing.T) {
 	cfg := config.DefaultConfig()
-	s := New(cfg, nil, nil)
+	s := New(cfg, nil, nil, nil)
 
 	w := httptest.NewRecorder()
 	data := map[string]string{"key": "value"}

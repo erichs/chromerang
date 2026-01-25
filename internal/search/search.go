@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/erichs/chromerang/internal/db"
@@ -150,7 +151,7 @@ func (s *Searcher) searchFTS(query string, limit int) (map[int64]*ftsCandidate, 
 	rows, err := s.db.Reader().Query(`
 		SELECT
 			e.id, e.url, e.title,
-			snippet(fts_idx, 1, '...', '...', 10) as snippet,
+			e.body,
 			bm25(fts_idx, 2.0, 1.0) as score,
 			e.last_visit_ts, e.visit_count
 		FROM fts_idx
@@ -167,13 +168,27 @@ func (s *Searcher) searchFTS(query string, limit int) (map[int64]*ftsCandidate, 
 	results := make(map[int64]*ftsCandidate)
 	for rows.Next() {
 		var c ftsCandidate
-		if err := rows.Scan(&c.id, &c.url, &c.title, &c.snippet, &c.bm25, &c.lastVisit, &c.visitCount); err != nil {
+		var body string
+		if err := rows.Scan(&c.id, &c.url, &c.title, &body, &c.bm25, &c.lastVisit, &c.visitCount); err != nil {
 			return nil, err
 		}
+		c.snippet = snippetFromBody(body)
 		results[c.id] = &c
 	}
 
 	return results, rows.Err()
+}
+
+func snippetFromBody(body string) string {
+	if body == "" {
+		return ""
+	}
+	trimmed := strings.Join(strings.Fields(body), " ")
+	const maxLen = 200
+	if len(trimmed) <= maxLen {
+		return trimmed
+	}
+	return trimmed[:maxLen] + "..."
 }
 
 func (s *Searcher) searchVec(query string, limit int) (map[int64]*vecCandidate, error) {

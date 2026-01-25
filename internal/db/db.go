@@ -7,10 +7,14 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync/atomic"
+	"time"
 
 	"github.com/erichs/chromerang/internal/config"
 	"github.com/mattn/go-sqlite3"
 )
+
+var vecDriverCounter int64
 
 // DB wraps database connections with separate reader and writer.
 type DB struct {
@@ -28,14 +32,17 @@ func Open(path string) (*DB, error) {
 		return nil, fmt.Errorf("failed to create directory: %w", err)
 	}
 
+	writerDSN := fmt.Sprintf("file:%s?_journal_mode=WAL&_synchronous=NORMAL&_busy_timeout=5000", path)
+	readerDSN := fmt.Sprintf("file:%s?mode=ro&_query_only=true&_busy_timeout=5000", path)
+
 	// Open writer connection
-	writer, err := sql.Open("sqlite3", fmt.Sprintf("file:%s?_journal_mode=WAL&_synchronous=NORMAL&_busy_timeout=5000", path))
+	writer, writerVec, err := openWithOptionalVec(writerDSN)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open writer: %w", err)
 	}
 
 	// Open reader connection (read-only with query_only pragma)
-	reader, err := sql.Open("sqlite3", fmt.Sprintf("file:%s?mode=ro&_query_only=true&_busy_timeout=5000", path))
+	reader, readerVec, err := openWithOptionalVec(readerDSN)
 	if err != nil {
 		if closeErr := writer.Close(); closeErr != nil {
 			log.Printf("failed to close writer after reader open error: %v", closeErr)
@@ -49,27 +56,8 @@ func Open(path string) (*DB, error) {
 		reader: reader,
 	}
 
-	// Try to load sqlite-vec extension for both writer and reader connections.
-	vecPath := resolveVecPath()
-	if vecPath == "" {
-		log.Printf("sqlite-vec extension not found")
-		db.vecSupport = false
-		return db, nil
-	}
-
-	writerErr := loadVecExtension(db.writer, vecPath)
-	readerErr := loadVecExtension(db.reader, vecPath)
-	if writerErr == nil && readerErr == nil {
-		log.Printf("sqlite-vec loaded from %s", vecPath)
+	if writerVec && readerVec {
 		db.vecSupport = true
-	} else {
-		if writerErr != nil {
-			log.Printf("sqlite-vec load failed (writer): %v", writerErr)
-		}
-		if readerErr != nil {
-			log.Printf("sqlite-vec load failed (reader): %v", readerErr)
-		}
-		db.vecSupport = false
 	}
 
 	return db, nil
@@ -112,6 +100,13 @@ func resolveVecPath() string {
 			"/usr/local/lib/sqlite-vec/vec0",
 			"/usr/lib/sqlite-vec/vec0",
 		}
+		if exePath, err := os.Executable(); err == nil {
+			exeDir := filepath.Dir(exePath)
+			paths = append(paths,
+				filepath.Join(exeDir, "vendor", "sqlite-vec", "vec0", "vec0"),
+				filepath.Join(exeDir, "vendor", "sqlite-vec", "vec0"),
+			)
+		}
 		for _, p := range paths {
 			if _, err := os.Stat(p + ".dylib"); err == nil {
 				vecPath = p + ".dylib"
@@ -131,24 +126,43 @@ func resolveVecPath() string {
 	return vecPath
 }
 
-func loadVecExtension(db *sql.DB, vecPath string) error {
-	ctx := context.Background()
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		return err
+func openWithOptionalVec(dsn string) (*sql.DB, bool, error) {
+	vecPath := resolveVecPath()
+	if vecPath == "" {
+		db, err := sql.Open("sqlite3", dsn)
+		return db, false, err
 	}
-	defer conn.Close()
 
-	return conn.Raw(func(driverConn interface{}) error {
-		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
-		if !ok {
-			return fmt.Errorf("unexpected driver connection %T", driverConn)
-		}
-		if err := sqliteConn.LoadExtension(vecPath, "sqlite3_vec_init"); err == nil {
+	driver := &sqlite3.SQLiteDriver{
+		ConnectHook: func(conn *sqlite3.SQLiteConn) error {
+			if err := conn.LoadExtension(vecPath, "sqlite3_vec_init"); err == nil {
+				return nil
+			}
+			if err := conn.LoadExtension(vecPath, ""); err != nil {
+				log.Printf("sqlite-vec load failed: %v", err)
+			}
 			return nil
+		},
+	}
+	driverName := fmt.Sprintf("sqlite3_vec_%d", atomic.AddInt64(&vecDriverCounter, 1))
+	sql.Register(driverName, driver)
+	db, err := sql.Open(driverName, dsn)
+	if err != nil {
+		return nil, false, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		dbFallback, fallbackErr := sql.Open("sqlite3", dsn)
+		if fallbackErr != nil {
+			return nil, false, fallbackErr
 		}
-		return sqliteConn.LoadExtension(vecPath, "")
-	})
+		return dbFallback, false, nil
+	}
+
+	log.Printf("sqlite-vec loaded from %s", vecPath)
+	return db, true, nil
 }
 
 // Writer returns the writer connection.

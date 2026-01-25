@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 // Reader reads from Chrome's Simple Cache.
@@ -14,28 +15,56 @@ type Reader struct {
 
 // CachePath returns the platform-specific Chrome Cache path.
 func CachePath() (string, error) {
-	home, err := os.UserHomeDir()
+	candidates, err := CachePathCandidates("")
 	if err != nil {
 		return "", err
 	}
+	return candidates[0], nil
+}
 
-	var path string
+// CachePathCandidates returns candidate cache paths for a profile.
+func CachePathCandidates(profilePath string) ([]string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+
+	profileName := "Default"
+	if profilePath != "" {
+		profileDir := profilePath
+		if strings.HasSuffix(profilePath, string(os.PathSeparator)+"History") || filepath.Base(profilePath) == "History" {
+			profileDir = filepath.Dir(profilePath)
+		}
+		if base := filepath.Base(profileDir); base != "" {
+			profileName = base
+		}
+	}
+
+	var paths []string
 	switch runtime.GOOS {
 	case "darwin":
-		path = filepath.Join(home, "Library", "Application Support", "Google", "Chrome", "Default", "Cache", "Cache_Data")
+		paths = []string{
+			filepath.Join(home, "Library", "Application Support", "Google", "Chrome", profileName, "Cache", "Cache_Data"),
+			filepath.Join(home, "Library", "Caches", "Google", "Chrome", profileName, "Cache"),
+			filepath.Join(home, "Library", "Caches", "Google", "Chrome", profileName, "Cache_Data"),
+		}
 	case "linux":
-		path = filepath.Join(home, ".config", "google-chrome", "Default", "Cache", "Cache_Data")
+		paths = []string{
+			filepath.Join(home, ".config", "google-chrome", profileName, "Cache", "Cache_Data"),
+		}
 	case "windows":
 		localAppData := os.Getenv("LOCALAPPDATA")
 		if localAppData == "" {
 			localAppData = filepath.Join(home, "AppData", "Local")
 		}
-		path = filepath.Join(localAppData, "Google", "Chrome", "User Data", "Default", "Cache", "Cache_Data")
+		paths = []string{
+			filepath.Join(localAppData, "Google", "Chrome", "User Data", profileName, "Cache", "Cache_Data"),
+		}
 	default:
-		return "", fmt.Errorf("unsupported platform: %s", runtime.GOOS)
+		return nil, fmt.Errorf("unsupported platform: %s", runtime.GOOS)
 	}
 
-	return path, nil
+	return paths, nil
 }
 
 // New creates a new cache Reader.
@@ -48,11 +77,21 @@ func New(cachePath string) (*Reader, error) {
 
 // NewDefault creates a Reader for the default Chrome cache path.
 func NewDefault() (*Reader, error) {
-	path, err := CachePath()
+	return NewFromProfilePath("")
+}
+
+// NewFromProfilePath creates a Reader using a Chrome profile path.
+func NewFromProfilePath(profilePath string) (*Reader, error) {
+	paths, err := CachePathCandidates(profilePath)
 	if err != nil {
 		return nil, err
 	}
-	return New(path)
+	for _, candidate := range paths {
+		if _, err := os.Stat(candidate); err == nil {
+			return New(candidate)
+		}
+	}
+	return nil, fmt.Errorf("cache path does not exist: %s", paths[0])
 }
 
 // Get retrieves the response body for a URL from the cache.
