@@ -1,5 +1,7 @@
 package db
 
+import "strconv"
+
 // Schema SQL statements
 const (
 	createEntriesSQL = `
@@ -76,13 +78,31 @@ func Migrate(db *DB) error {
 		}
 	}
 
-	if val, err := GetState(db, "last_sync_ts"); err != nil {
+	if err := ensureStateKey(db, "last_sync_ts", "SELECT COALESCE(MAX(last_visit_ts), 0) FROM entries"); err != nil {
 		return err
-	} else if val == "" {
-		if err := SetLastSyncTS(db, 0); err != nil {
+	}
+	if err := ensureStateKey(db, "last_index_ts", "SELECT COALESCE(MAX(last_index_ts), 0) FROM entries"); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func ensureStateKey(db *DB, key string, fallbackQuery string) error {
+	val, err := GetState(db, key)
+	if err != nil {
+		return err
+	}
+	if val != "" {
+		return nil
+	}
+
+	var fallback int64
+	if fallbackQuery != "" {
+		if err := db.Writer().QueryRow(fallbackQuery).Scan(&fallback); err != nil {
 			return err
 		}
 	}
 
-	return nil
+	return SetState(db, key, strconv.FormatInt(fallback, 10))
 }
