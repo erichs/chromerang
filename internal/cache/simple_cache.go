@@ -27,11 +27,10 @@ const (
 
 // hashKey generates the Simple Cache filename hash for a URL.
 func hashKey(url string) string {
-	// Chrome uses a combination of SuperFastHash and SHA-1 for the filename
-	// For simplicity, we use SHA-1 which is close enough for lookups
+	// Chrome uses a different hashing scheme; this is a best-effort fallback.
 	// #nosec G401,G505 -- SHA-1 is required for Chrome cache key compatibility.
 	h := sha1.Sum([]byte(url))
-	return hex.EncodeToString(h[:])[:16] + "_0"
+	return hex.EncodeToString(h[:])[:16]
 }
 
 // parseEntry parses a Simple Cache entry file.

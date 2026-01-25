@@ -28,6 +28,7 @@ type Server struct {
 	searcher *search.Searcher
 	embedder *embed.Embedder
 	server   *http.Server
+	started  time.Time
 	mu       sync.RWMutex
 
 	// Rate limiting
@@ -77,6 +78,7 @@ func New(cfg *config.Config, database *db.DB, embedder *embed.Embedder, statsPro
 		db:            database,
 		searcher:      search.New(database, embedder, searchCfg),
 		embedder:      embedder,
+		started:       time.Now(),
 		rateLimiter:   newRateLimiter(120, 20), // 120 req/min, burst 20
 		statsProvider: statsProvider,
 	}
@@ -175,6 +177,7 @@ type StatsResponse struct {
 	VectorError     string       `json:"vector_error,omitempty"`
 	LastIndexTS     int64        `json:"last_index_ts"`
 	LastSyncTS      int64        `json:"last_sync_ts"`
+	UptimeSeconds   int64        `json:"uptime_seconds"`
 	Indexer         IndexerStats `json:"indexer"`
 }
 
@@ -226,6 +229,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		VectorError:     vectorError,
 		LastIndexTS:     lastIndexTS,
 		LastSyncTS:      lastSyncTS,
+		UptimeSeconds:   int64(time.Since(s.started).Seconds()),
 		Indexer:         stats,
 	}
 

@@ -33,6 +33,7 @@ type Indexer struct {
 	mu      sync.Mutex
 	running bool
 	stopCh  chan struct{}
+	writeCh chan writeRequest
 
 	// Counters for observability
 	stats Stats
@@ -70,6 +71,7 @@ func New(cfg *config.Config, database *db.DB, embedder *embed.Embedder) (*Indexe
 		},
 		domainLimit: newDomainLimiter(cfg.PerDomainRPS, 2),
 		stopCh:      make(chan struct{}),
+		writeCh:     make(chan writeRequest),
 	}, nil
 }
 
@@ -83,6 +85,7 @@ func (idx *Indexer) Start() {
 	idx.running = true
 	idx.mu.Unlock()
 
+	go idx.writeLoop()
 	go idx.loop()
 }
 
@@ -134,7 +137,9 @@ func (idx *Indexer) RunOnce(ctx context.Context) error {
 	idx.stats.mu.Unlock()
 
 	if len(visits) == 0 {
-		if err := db.SetLastIndexTS(idx.db, runTS); err != nil {
+		if err := idx.withWrite(func() error {
+			return db.SetLastIndexTS(idx.db, runTS)
+		}); err != nil {
 			return fmt.Errorf("failed to update last index timestamp: %w", err)
 		}
 		return nil
@@ -173,12 +178,16 @@ func (idx *Indexer) RunOnce(ctx context.Context) error {
 
 	// Update last sync timestamp
 	if maxVisitTS > 0 {
-		if err := db.SetLastSyncTS(idx.db, maxVisitTS); err != nil {
+		if err := idx.withWrite(func() error {
+			return db.SetLastSyncTS(idx.db, maxVisitTS)
+		}); err != nil {
 			return fmt.Errorf("failed to update last sync timestamp: %w", err)
 		}
 	}
 
-	if err := db.SetLastIndexTS(idx.db, runTS); err != nil {
+	if err := idx.withWrite(func() error {
+		return db.SetLastIndexTS(idx.db, runTS)
+	}); err != nil {
 		return fmt.Errorf("failed to update last index timestamp: %w", err)
 	}
 
@@ -252,7 +261,15 @@ func (idx *Indexer) indexVisit(ctx context.Context, visit chrome.Visit) error {
 	}
 
 	// Upsert entry
-	entryID, err := db.UpsertEntry(idx.db, canonicalURL, title, body, contentHash, visit.VisitedTS)
+	var entryID int64
+	err = idx.withWrite(func() error {
+		id, err := db.UpsertEntry(idx.db, canonicalURL, title, body, contentHash, visit.VisitedTS)
+		if err != nil {
+			return err
+		}
+		entryID = id
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("failed to upsert entry: %w", err)
 	}
@@ -270,23 +287,33 @@ func (idx *Indexer) indexVisit(ctx context.Context, visit chrome.Visit) error {
 			idx.stats.EmbeddingErrors++
 			idx.stats.mu.Unlock()
 			log.Printf("Embedding error for %s: %v", visit.URL, err)
-			if err := db.SetHasEmbedding(idx.db, entryID, false); err != nil {
+			if err := idx.withWrite(func() error {
+				return db.SetHasEmbedding(idx.db, entryID, false)
+			}); err != nil {
 				log.Printf("SetHasEmbedding(false) error for %s: %v", visit.URL, err)
 			}
 		} else {
-			if err := db.UpsertVec(idx.db, entryID, embedding); err != nil {
+			if err := idx.withWrite(func() error {
+				return db.UpsertVec(idx.db, entryID, embedding)
+			}); err != nil {
 				log.Printf("Vector insert error for %s: %v", visit.URL, err)
-				if err := db.SetHasEmbedding(idx.db, entryID, false); err != nil {
+				if err := idx.withWrite(func() error {
+					return db.SetHasEmbedding(idx.db, entryID, false)
+				}); err != nil {
 					log.Printf("SetHasEmbedding(false) error for %s: %v", visit.URL, err)
 				}
 			} else {
-				if err := db.SetHasEmbedding(idx.db, entryID, true); err != nil {
+				if err := idx.withWrite(func() error {
+					return db.SetHasEmbedding(idx.db, entryID, true)
+				}); err != nil {
 					log.Printf("SetHasEmbedding(true) error for %s: %v", visit.URL, err)
 				}
 			}
 		}
 	} else if body == "" || !idx.db.HasVecSupport() {
-		if err := db.SetHasEmbedding(idx.db, entryID, false); err != nil {
+		if err := idx.withWrite(func() error {
+			return db.SetHasEmbedding(idx.db, entryID, false)
+		}); err != nil {
 			log.Printf("SetHasEmbedding(false) error for %s: %v", visit.URL, err)
 		}
 	}
@@ -315,6 +342,31 @@ func (idx *Indexer) fetchContent(ctx context.Context, targetURL string) (string,
 	}
 
 	return "", nil
+}
+
+type writeRequest struct {
+	fn   func() error
+	resp chan error
+}
+
+func (idx *Indexer) writeLoop() {
+	for req := range idx.writeCh {
+		err := req.fn()
+		req.resp <- err
+		close(req.resp)
+	}
+}
+
+func (idx *Indexer) withWrite(fn func() error) error {
+	if idx.writeCh == nil {
+		return fn()
+	}
+	req := writeRequest{
+		fn:   fn,
+		resp: make(chan error, 1),
+	}
+	idx.writeCh <- req
+	return <-req.resp
 }
 
 func (idx *Indexer) httpFetch(ctx context.Context, targetURL string) (string, error) {
