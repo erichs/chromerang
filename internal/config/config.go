@@ -15,6 +15,9 @@ type Config struct {
 	MaxIndexBytes        int64   `json:"max_index_bytes"`
 	MaxAgeDays           int     `json:"max_age_days"`
 	ChromeProfilePath    string  `json:"chrome_profile_path"`
+	WeightFTS            float64 `json:"weight_fts"`
+	WeightVec            float64 `json:"weight_vec"`
+	WeightFrecency       float64 `json:"weight_frecency"`
 	ModelPath            string  `json:"model_path"`
 	ModelURL             string  `json:"model_url"`
 	ModelDownload        bool    `json:"model_download"`
@@ -42,6 +45,9 @@ func DefaultConfig() *Config {
 		MaxIndexBytes:        1073741824, // 1 GB
 		MaxAgeDays:           90,
 		ChromeProfilePath:    "",
+		WeightFTS:            0.65,
+		WeightVec:            0.25,
+		WeightFrecency:       0.10,
 		ModelPath:            modelPath,
 		ModelURL:             DefaultModelURL,
 		ModelDownload:        true,

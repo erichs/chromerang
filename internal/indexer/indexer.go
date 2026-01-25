@@ -18,6 +18,7 @@ import (
 	"github.com/erichs/chromerang/internal/db"
 	"github.com/erichs/chromerang/internal/embed"
 	"github.com/erichs/chromerang/internal/extract"
+	"github.com/erichs/chromerang/internal/urlutil"
 )
 
 // Indexer handles the indexing pipeline.
@@ -208,9 +209,13 @@ func (idx *Indexer) loop() {
 
 func (idx *Indexer) indexVisit(ctx context.Context, visit chrome.Visit) error {
 	now := time.Now().Unix()
+	canonicalURL := urlutil.Canonicalize(visit.URL)
+	if canonicalURL == "" {
+		canonicalURL = visit.URL
+	}
 
 	// Check if entry exists and if refresh is needed
-	entry, err := db.GetEntryByURL(idx.db, visit.URL)
+	entry, err := db.GetEntryByURL(idx.db, canonicalURL)
 	if err != nil {
 		return err
 	}
@@ -247,7 +252,7 @@ func (idx *Indexer) indexVisit(ctx context.Context, visit chrome.Visit) error {
 	}
 
 	// Upsert entry
-	entryID, err := db.UpsertEntry(idx.db, visit.URL, title, body, contentHash, visit.VisitedTS)
+	entryID, err := db.UpsertEntry(idx.db, canonicalURL, title, body, contentHash, visit.VisitedTS)
 	if err != nil {
 		return fmt.Errorf("failed to upsert entry: %w", err)
 	}

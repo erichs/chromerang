@@ -50,10 +50,25 @@ type StatsProvider func() IndexerStats
 
 // New creates a new API server.
 func New(cfg *config.Config, database *db.DB, embedder *embed.Embedder, statsProvider StatsProvider) *Server {
+	weightFTS := cfg.WeightFTS
+	weightVec := cfg.WeightVec
+	weightFrec := cfg.WeightFrecency
+	if weightFTS == 0 && weightVec == 0 && weightFrec == 0 {
+		weightFTS = search.DefaultWeightFTS
+		weightVec = search.DefaultWeightVec
+		weightFrec = search.DefaultWeightFrecency
+	}
+	sum := weightFTS + weightVec + weightFrec
+	if sum > 0 {
+		weightFTS /= sum
+		weightVec /= sum
+		weightFrec /= sum
+	}
+
 	searchCfg := &search.Config{
-		WeightFTS:      0.55,
-		WeightVec:      0.30,
-		WeightFrecency: 0.15,
+		WeightFTS:      weightFTS,
+		WeightVec:      weightVec,
+		WeightFrecency: weightFrec,
 		FrecencyScale:  cfg.FrecencyScale,
 	}
 

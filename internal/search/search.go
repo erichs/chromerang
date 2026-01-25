@@ -9,13 +9,14 @@ import (
 
 	"github.com/erichs/chromerang/internal/db"
 	"github.com/erichs/chromerang/internal/embed"
+	"github.com/erichs/chromerang/internal/urlutil"
 )
 
 // Weights for hybrid scoring
 const (
-	DefaultWeightFTS      = 0.55
-	DefaultWeightVec      = 0.30
-	DefaultWeightFrecency = 0.15
+	DefaultWeightFTS      = 0.65
+	DefaultWeightVec      = 0.25
+	DefaultWeightFrecency = 0.10
 	DefaultFrecencyScale  = 2.0
 )
 
@@ -225,6 +226,9 @@ func (s *Searcher) mergeAndScore(fts map[int64]*ftsCandidate, vec map[int64]*vec
 		candidates[id] = true
 	}
 
+	ftsMin, ftsMax, hasFTS := ftsRange(fts)
+	vecMin, vecMax, hasVec := vecRange(vec)
+
 	// Calculate normalized scores and final score
 	now := time.Now().Unix()
 	var results []Result
@@ -239,9 +243,12 @@ func (s *Searcher) mergeAndScore(fts map[int64]*ftsCandidate, vec map[int64]*vec
 		var visitCount int
 
 		if fc, ok := fts[id]; ok {
-			// BM25 scores are negative (more negative = better match)
-			// Normalize to [0,1] where higher is better
-			ftsNorm = 1.0 / (1.0 + math.Abs(fc.bm25))
+			// Normalize BM25 into [0,1] per-query (more negative = better match).
+			if hasFTS && ftsMax > ftsMin {
+				ftsNorm = (ftsMax - fc.bm25) / (ftsMax - ftsMin)
+			} else {
+				ftsNorm = 1.0
+			}
 			result.URL = fc.url
 			result.Title = fc.title
 			snippet = fc.snippet
@@ -252,9 +259,13 @@ func (s *Searcher) mergeAndScore(fts map[int64]*ftsCandidate, vec map[int64]*vec
 		// Get vector score
 		var vecNorm float64
 		if vc, ok := vec[id]; ok {
-			// Cosine distance: 0 = identical, 2 = opposite
-			// Convert to similarity in [0,1]
-			vecNorm = math.Max(0, math.Min(1, 1.0-vc.distance))
+			// Normalize distances into [0,1] per-query (lower distance = better).
+			if hasVec && vecMax > vecMin {
+				vecNorm = (vecMax - vc.distance) / (vecMax - vecMin)
+			} else {
+				vecNorm = 1.0
+			}
+			vecNorm = math.Max(0, math.Min(1, vecNorm))
 
 			// If we don't have FTS data, fetch entry info
 			if result.URL == "" {
@@ -293,10 +304,61 @@ func (s *Searcher) mergeAndScore(fts map[int64]*ftsCandidate, vec map[int64]*vec
 		return results[i].Score > results[j].Score
 	})
 
-	// Limit results
-	if len(results) > limit {
-		results = results[:limit]
-	}
+	results = dedupeResults(results, limit)
 
 	return results
+}
+
+func dedupeResults(results []Result, limit int) []Result {
+	seen := make(map[string]struct{}, len(results))
+	deduped := make([]Result, 0, len(results))
+	for _, result := range results {
+		key := urlutil.Canonicalize(result.URL)
+		if key == "" {
+			key = result.URL
+		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		deduped = append(deduped, result)
+		if len(deduped) >= limit {
+			break
+		}
+	}
+	return deduped
+}
+
+func ftsRange(fts map[int64]*ftsCandidate) (float64, float64, bool) {
+	if len(fts) == 0 {
+		return 0, 0, false
+	}
+	minVal := math.Inf(1)
+	maxVal := math.Inf(-1)
+	for _, fc := range fts {
+		if fc.bm25 < minVal {
+			minVal = fc.bm25
+		}
+		if fc.bm25 > maxVal {
+			maxVal = fc.bm25
+		}
+	}
+	return minVal, maxVal, true
+}
+
+func vecRange(vec map[int64]*vecCandidate) (float64, float64, bool) {
+	if len(vec) == 0 {
+		return 0, 0, false
+	}
+	minVal := math.Inf(1)
+	maxVal := math.Inf(-1)
+	for _, vc := range vec {
+		if vc.distance < minVal {
+			minVal = vc.distance
+		}
+		if vc.distance > maxVal {
+			maxVal = vc.distance
+		}
+	}
+	return minVal, maxVal, true
 }

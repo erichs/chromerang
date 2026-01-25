@@ -44,6 +44,9 @@ Supported keys and defaults:
 - `max_index_bytes`: `1073741824` (1 GB)
 - `max_age_days`: `90`
 - `chrome_profile_path`: empty (uses Chrome Default profile)
+- `weight_fts`: `0.65`
+- `weight_vec`: `0.25`
+- `weight_frecency`: `0.10`
 - `model_path`: `~/.chromerang/models/bge-small-en-v1.5-q4_k_m.gguf`
 - `model_url`: `https://huggingface.co/CompendiumLabs/bge-small-en-v1.5-gguf/resolve/main/bge-small-en-v1.5-q4_k_m.gguf`
 - `model_download`: `true`
