@@ -17,20 +17,17 @@ func TestDefaultConfig(t *testing.T) {
 	}{
 		{"APIBind", cfg.APIBind, "127.0.0.1:17381"},
 		{"PollIntervalMinutes", cfg.PollIntervalMinutes, 10},
-		{"MaxConcurrentFetches", cfg.MaxConcurrentFetches, 3},
 		{"MaxIndexBytes", cfg.MaxIndexBytes, int64(1073741824)},
 		{"MaxAgeDays", cfg.MaxAgeDays, 90},
 		{"ChromeProfilePath", cfg.ChromeProfilePath, ""},
-		{"WeightFTS", cfg.WeightFTS, 0.65},
-		{"WeightVec", cfg.WeightVec, 0.25},
+		{"HistoryOnly", cfg.HistoryOnly, true},
+		{"WeightTitle", cfg.WeightTitle, 0.55},
+		{"WeightURL", cfg.WeightURL, 0.25},
+		{"WeightTypedTerms", cfg.WeightTypedTerms, 0.10},
 		{"WeightFrecency", cfg.WeightFrecency, 0.10},
 		{"ModelURL", cfg.ModelURL, DefaultModelURL},
 		{"ModelDownload", cfg.ModelDownload, true},
-		{"EnableHTTPFetch", cfg.EnableHTTPFetch, false},
-		{"EnableCacheRead", cfg.EnableCacheRead, true},
 		{"FrecencyScale", cfg.FrecencyScale, 2.0},
-		{"PerDomainRPS", cfg.PerDomainRPS, 1.0},
-		{"ContentRefreshHours", cfg.ContentRefreshHours, 168},
 	}
 
 	for _, tt := range tests {

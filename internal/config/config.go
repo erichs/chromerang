@@ -11,21 +11,18 @@ type Config struct {
 	APIBind              string  `json:"api_bind"`
 	APIAuthToken         string  `json:"api_auth_token,omitempty"`
 	PollIntervalMinutes  int     `json:"poll_interval_minutes"`
-	MaxConcurrentFetches int     `json:"max_concurrent_fetches"`
 	MaxIndexBytes        int64   `json:"max_index_bytes"`
 	MaxAgeDays           int     `json:"max_age_days"`
 	ChromeProfilePath    string  `json:"chrome_profile_path"`
-	WeightFTS            float64 `json:"weight_fts"`
-	WeightVec            float64 `json:"weight_vec"`
+	HistoryOnly          bool    `json:"history_only"`
+	WeightTitle          float64 `json:"weight_title"`
+	WeightURL            float64 `json:"weight_url"`
+	WeightTypedTerms     float64 `json:"weight_typed_terms"`
 	WeightFrecency       float64 `json:"weight_frecency"`
 	ModelPath            string  `json:"model_path"`
 	ModelURL             string  `json:"model_url"`
 	ModelDownload        bool    `json:"model_download"`
-	EnableHTTPFetch      bool    `json:"enable_http_fetch"`
-	EnableCacheRead      bool    `json:"enable_cache_read"`
 	FrecencyScale        float64 `json:"frecency_scale"`
-	PerDomainRPS         float64 `json:"per_domain_rps"`
-	ContentRefreshHours  int     `json:"content_refresh_hours"`
 }
 
 const (
@@ -41,21 +38,18 @@ func DefaultConfig() *Config {
 	return &Config{
 		APIBind:              "127.0.0.1:17381",
 		PollIntervalMinutes:  10,
-		MaxConcurrentFetches: 3,
 		MaxIndexBytes:        1073741824, // 1 GB
 		MaxAgeDays:           90,
 		ChromeProfilePath:    "",
-		WeightFTS:            0.65,
-		WeightVec:            0.25,
+		HistoryOnly:          true,
+		WeightTitle:          0.55,
+		WeightURL:            0.25,
+		WeightTypedTerms:     0.10,
 		WeightFrecency:       0.10,
 		ModelPath:            modelPath,
 		ModelURL:             DefaultModelURL,
 		ModelDownload:        true,
-		EnableHTTPFetch:      false,
-		EnableCacheRead:      true,
 		FrecencyScale:        2.0,
-		PerDomainRPS:         1.0,
-		ContentRefreshHours:  168,
 	}
 }
 

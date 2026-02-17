@@ -51,25 +51,31 @@ func containsImpl(s, substr string) bool {
 	return false
 }
 
-func TestVisitStruct(t *testing.T) {
-	v := Visit{
-		URL:       "https://example.com",
-		Title:     "Example",
-		VisitedTS: 1234567890,
+func TestHistoryEntryStruct(t *testing.T) {
+	entry := HistoryEntry{
+		URL:          "https://example.com",
+		Title:        "Example",
+		VisitCount:   4,
+		LastVisitTS:  1234567890,
+		FirstVisitTS: 1234567000,
+		TypedTerms:   "example search",
 	}
 
-	if v.URL != "https://example.com" {
-		t.Errorf("URL = %q, want %q", v.URL, "https://example.com")
+	if entry.URL != "https://example.com" {
+		t.Errorf("URL = %q, want %q", entry.URL, "https://example.com")
 	}
-	if v.Title != "Example" {
-		t.Errorf("Title = %q, want %q", v.Title, "Example")
+	if entry.Title != "Example" {
+		t.Errorf("Title = %q, want %q", entry.Title, "Example")
 	}
-	if v.VisitedTS != 1234567890 {
-		t.Errorf("VisitedTS = %d, want %d", v.VisitedTS, 1234567890)
+	if entry.VisitCount != 4 {
+		t.Errorf("VisitCount = %d, want %d", entry.VisitCount, 4)
+	}
+	if entry.LastVisitTS != 1234567890 {
+		t.Errorf("LastVisitTS = %d, want %d", entry.LastVisitTS, 1234567890)
 	}
 }
 
-func TestQueryRecentVisits_WithMockDB(t *testing.T) {
+func TestQueryRecentEntries_WithMockDB(t *testing.T) {
 	// Create a mock Chrome History database
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "History")
@@ -84,12 +90,18 @@ func TestQueryRecentVisits_WithMockDB(t *testing.T) {
 		CREATE TABLE urls (
 			id INTEGER PRIMARY KEY,
 			url TEXT NOT NULL,
-			title TEXT
+			title TEXT,
+			visit_count INTEGER DEFAULT 0,
+			last_visit_time INTEGER DEFAULT 0
 		);
 		CREATE TABLE visits (
 			id INTEGER PRIMARY KEY,
 			url INTEGER,
 			visit_time INTEGER
+		);
+		CREATE TABLE keyword_search_terms (
+			url_id INTEGER,
+			term TEXT
 		);
 	`)
 	if err != nil {
@@ -101,38 +113,42 @@ func TestQueryRecentVisits_WithMockDB(t *testing.T) {
 	chromeTS := (int64(1704067200) + chromeEpochOffset) * 1000000
 
 	_, err = db.Exec(`
-		INSERT INTO urls (id, url, title) VALUES (1, 'https://example.com', 'Example');
-		INSERT INTO urls (id, url, title) VALUES (2, 'https://test.com', 'Test Site');
+		INSERT INTO urls (id, url, title, visit_count, last_visit_time) VALUES (1, 'https://example.com', 'Example', 3, ?);
+		INSERT INTO urls (id, url, title, visit_count, last_visit_time) VALUES (2, 'https://test.com', 'Test Site', 1, ?);
 		INSERT INTO visits (url, visit_time) VALUES (1, ?);
 		INSERT INTO visits (url, visit_time) VALUES (2, ?);
-	`, chromeTS, chromeTS+1000000)
+		INSERT INTO keyword_search_terms (url_id, term) VALUES (1, 'example search');
+	`, chromeTS, chromeTS+1000000, chromeTS, chromeTS+1000000)
 	if err != nil {
 		t.Fatalf("Failed to insert test data: %v", err)
 	}
 	db.Close()
 
 	// Query visits since before test data
-	visits, err := QueryRecentVisits(dbPath, 1704067000)
+	entries, err := QueryRecentEntries(dbPath, 1704067000)
 	if err != nil {
-		t.Fatalf("QueryRecentVisits() error = %v", err)
+		t.Fatalf("QueryRecentEntries() error = %v", err)
 	}
 
-	if len(visits) != 2 {
-		t.Errorf("Expected 2 visits, got %d", len(visits))
+	if len(entries) != 2 {
+		t.Errorf("Expected 2 entries, got %d", len(entries))
 	}
 
-	// Verify first visit
-	if len(visits) > 0 {
-		if visits[0].URL != "https://example.com" {
-			t.Errorf("First visit URL = %q, want %q", visits[0].URL, "https://example.com")
+	// Verify first entry
+	if len(entries) > 0 {
+		if entries[0].URL != "https://example.com" {
+			t.Errorf("First entry URL = %q, want %q", entries[0].URL, "https://example.com")
 		}
-		if visits[0].Title != "Example" {
-			t.Errorf("First visit Title = %q, want %q", visits[0].Title, "Example")
+		if entries[0].Title != "Example" {
+			t.Errorf("First entry Title = %q, want %q", entries[0].Title, "Example")
+		}
+		if entries[0].TypedTerms == "" {
+			t.Error("First entry TypedTerms should not be empty")
 		}
 	}
 }
 
-func TestQueryRecentVisits_EmptyDB(t *testing.T) {
+func TestQueryRecentEntries_EmptyDB(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "History")
 
@@ -142,26 +158,27 @@ func TestQueryRecentVisits_EmptyDB(t *testing.T) {
 	}
 
 	_, err = db.Exec(`
-		CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, title TEXT);
+		CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER, last_visit_time INTEGER);
 		CREATE TABLE visits (id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER);
+		CREATE TABLE keyword_search_terms (url_id INTEGER, term TEXT);
 	`)
 	if err != nil {
 		t.Fatalf("Failed to create schema: %v", err)
 	}
 	db.Close()
 
-	visits, err := QueryRecentVisits(dbPath, 0)
+	entries, err := QueryRecentEntries(dbPath, 0)
 	if err != nil {
-		t.Fatalf("QueryRecentVisits() error = %v", err)
+		t.Fatalf("QueryRecentEntries() error = %v", err)
 	}
 
-	if len(visits) != 0 {
-		t.Errorf("Expected 0 visits, got %d", len(visits))
+	if len(entries) != 0 {
+		t.Errorf("Expected 0 entries, got %d", len(entries))
 	}
 }
 
-func TestQueryRecentVisits_NonExistentDB(t *testing.T) {
-	_, err := QueryRecentVisits("/nonexistent/path/History", 0)
+func TestQueryRecentEntries_NonExistentDB(t *testing.T) {
+	_, err := QueryRecentEntries("/nonexistent/path/History", 0)
 	if err == nil {
 		t.Error("Expected error for non-existent database")
 	}

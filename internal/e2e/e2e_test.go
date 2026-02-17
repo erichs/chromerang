@@ -77,7 +77,8 @@ func TestE2ELocalEmbeddingAndVec(t *testing.T) {
 		t.Fatalf("vec_idx missing even though vec support is enabled")
 	}
 
-	entryID, err := db.UpsertEntry(database, "https://example.com", "Example", "local embedding content", "hash", time.Now().Unix())
+	now := time.Now().Unix()
+	entryID, err := db.UpsertEntry(database, "https://example.com", "Example", 1, now, now, now, "example com", "")
 	if err != nil {
 		t.Fatalf("db.UpsertEntry() error = %v", err)
 	}

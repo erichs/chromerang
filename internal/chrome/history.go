@@ -98,9 +98,9 @@ func SafeCopyForProfile(profilePath string) (string, func(), error) {
 	return tmpPath, cleanup, nil
 }
 
-// QueryRecentVisits queries recent visits from a Chrome History database copy.
-// sinceTS is a Unix timestamp; visits after this time are returned.
-func QueryRecentVisits(dbPath string, sinceTS int64) ([]Visit, error) {
+// QueryRecentEntries queries recent history entries from a Chrome History database copy.
+// sinceTS is a Unix timestamp; entries with last_visit_time after this time are returned.
+func QueryRecentEntries(dbPath string, sinceTS int64) ([]HistoryEntry, error) {
 	// Convert Unix timestamp to Chrome timestamp (microseconds since 1601)
 	chromeSinceTS := (sinceTS + chromeEpochOffset) * 1000000
 
@@ -112,51 +112,72 @@ func QueryRecentVisits(dbPath string, sinceTS int64) ([]Visit, error) {
 	defer db.Close()
 
 	rows, err := db.Query(`
-		SELECT urls.url, urls.title, visits.visit_time
+		SELECT
+			urls.url,
+			urls.title,
+			urls.visit_count,
+			urls.last_visit_time,
+			COALESCE((SELECT MIN(visit_time) FROM visits WHERE visits.url = urls.id), urls.last_visit_time) AS first_visit_time,
+			COALESCE((SELECT GROUP_CONCAT(term, ' ') FROM keyword_search_terms WHERE keyword_search_terms.url_id = urls.id), '') AS typed_terms
 		FROM urls
-		JOIN visits ON urls.id = visits.url
-		WHERE visits.visit_time > ?
-		ORDER BY visits.visit_time ASC`,
+		WHERE urls.last_visit_time > ?
+		ORDER BY urls.last_visit_time ASC`,
 		chromeSinceTS)
 	if err != nil {
-		return nil, fmt.Errorf("failed to query visits: %w", err)
+		if strings.Contains(err.Error(), "no such table: keyword_search_terms") {
+			rows, err = db.Query(`
+				SELECT
+					urls.url,
+					urls.title,
+					urls.visit_count,
+					urls.last_visit_time,
+					COALESCE((SELECT MIN(visit_time) FROM visits WHERE visits.url = urls.id), urls.last_visit_time) AS first_visit_time,
+					'' AS typed_terms
+				FROM urls
+				WHERE urls.last_visit_time > ?
+				ORDER BY urls.last_visit_time ASC`,
+				chromeSinceTS)
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query history entries: %w", err)
 	}
 	defer rows.Close()
 
-	var visits []Visit
+	var entries []HistoryEntry
 	for rows.Next() {
-		var url, title string
-		var chromeTS int64
+		var entry HistoryEntry
+		var lastChromeTS int64
+		var firstChromeTS int64
 
-		if err := rows.Scan(&url, &title, &chromeTS); err != nil {
+		if err := rows.Scan(&entry.URL, &entry.Title, &entry.VisitCount, &lastChromeTS, &firstChromeTS, &entry.TypedTerms); err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
 
-		// Convert Chrome timestamp to Unix timestamp
-		unixTS := (chromeTS / 1000000) - chromeEpochOffset
+		entry.LastVisitTS = (lastChromeTS / 1000000) - chromeEpochOffset
+		entry.FirstVisitTS = (firstChromeTS / 1000000) - chromeEpochOffset
+		if entry.FirstVisitTS == 0 {
+			entry.FirstVisitTS = entry.LastVisitTS
+		}
 
-		visits = append(visits, Visit{
-			URL:       url,
-			Title:     title,
-			VisitedTS: unixTS,
-		})
+		entries = append(entries, entry)
 	}
 
-	return visits, rows.Err()
+	return entries, rows.Err()
 }
 
-// GetRecentVisits is a convenience function that safely copies and queries.
-func GetRecentVisits(sinceTS int64) ([]Visit, error) {
-	return GetRecentVisitsForProfile(sinceTS, "")
+// GetRecentEntries is a convenience function that safely copies and queries.
+func GetRecentEntries(sinceTS int64) ([]HistoryEntry, error) {
+	return GetRecentEntriesForProfile(sinceTS, "")
 }
 
-// GetRecentVisitsForProfile safely copies and queries a Chrome profile.
-func GetRecentVisitsForProfile(sinceTS int64, profilePath string) ([]Visit, error) {
+// GetRecentEntriesForProfile safely copies and queries a Chrome profile.
+func GetRecentEntriesForProfile(sinceTS int64, profilePath string) ([]HistoryEntry, error) {
 	tmpPath, cleanup, err := SafeCopyForProfile(profilePath)
 	if err != nil {
 		return nil, err
 	}
 	defer cleanup()
 
-	return QueryRecentVisits(tmpPath, sinceTS)
+	return QueryRecentEntries(tmpPath, sinceTS)
 }

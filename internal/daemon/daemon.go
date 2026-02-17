@@ -56,13 +56,15 @@ func New(cfg *config.Config) (*Daemon, error) {
 
 	// Initialize embedder (may fail if model not available)
 	var embedder *embed.Embedder
-	embedder, err = embed.New(cfg)
-	if err != nil {
-		log.Printf("Embedding disabled: %v", err)
+	if !cfg.HistoryOnly {
+		embedder, err = embed.New(cfg)
+		if err != nil {
+			log.Printf("Embedding disabled: %v", err)
+		}
 	}
 
 	// Create indexer
-	idx, err := indexer.New(cfg, database, embedder)
+	idx, err := indexer.New(cfg, database)
 	if err != nil {
 		if closeErr := database.Close(); closeErr != nil {
 			log.Printf("failed to close database after indexer error: %v", closeErr)
@@ -79,10 +81,7 @@ func New(cfg *config.Config) (*Daemon, error) {
 		return api.IndexerStats{
 			PagesDiscovered: stats.PagesDiscovered,
 			PagesIndexed:    stats.PagesIndexed,
-			EmbeddingErrors: stats.EmbeddingErrors,
-			CacheHits:       stats.CacheHits,
-			CacheMisses:     stats.CacheMisses,
-			HTTPFetches:     stats.HTTPFetches,
+			TypedTerms:      stats.TypedTermsIndexed,
 		}
 	}
 

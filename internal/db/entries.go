@@ -12,88 +12,104 @@ type Entry struct {
 	ID           int64
 	URL          string
 	Title        string
-	Body         string
-	ContentHash  string
 	VisitCount   int
 	LastVisitTS  int64
 	FirstVisitTS int64
 	LastIndexTS  int64
-	HasEmbedding bool
 }
 
 // GetEntryByURL retrieves an entry by URL.
 func GetEntryByURL(db *DB, url string) (*Entry, error) {
 	row := db.Reader().QueryRow(`
-		SELECT id, url, title, body, content_hash, visit_count,
-		       last_visit_ts, first_visit_ts, last_index_ts, has_embedding
+		SELECT id, url, title, visit_count,
+		       last_visit_ts, first_visit_ts, last_index_ts
 		FROM entries WHERE url = ?`, url)
 
 	var e Entry
-	var hasEmbed int
-	err := row.Scan(&e.ID, &e.URL, &e.Title, &e.Body, &e.ContentHash,
-		&e.VisitCount, &e.LastVisitTS, &e.FirstVisitTS, &e.LastIndexTS, &hasEmbed)
+	err := row.Scan(&e.ID, &e.URL, &e.Title,
+		&e.VisitCount, &e.LastVisitTS, &e.FirstVisitTS, &e.LastIndexTS)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	e.HasEmbedding = hasEmbed == 1
 	return &e, nil
 }
 
 // GetEntryByID retrieves an entry by ID.
 func GetEntryByID(db *DB, id int64) (*Entry, error) {
 	row := db.Reader().QueryRow(`
-		SELECT id, url, title, body, content_hash, visit_count,
-		       last_visit_ts, first_visit_ts, last_index_ts, has_embedding
+		SELECT id, url, title, visit_count,
+		       last_visit_ts, first_visit_ts, last_index_ts
 		FROM entries WHERE id = ?`, id)
 
 	var e Entry
-	var hasEmbed int
-	err := row.Scan(&e.ID, &e.URL, &e.Title, &e.Body, &e.ContentHash,
-		&e.VisitCount, &e.LastVisitTS, &e.FirstVisitTS, &e.LastIndexTS, &hasEmbed)
+	err := row.Scan(&e.ID, &e.URL, &e.Title,
+		&e.VisitCount, &e.LastVisitTS, &e.FirstVisitTS, &e.LastIndexTS)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	e.HasEmbedding = hasEmbed == 1
 	return &e, nil
 }
 
-// UpsertEntry inserts or updates an entry, returning the entry ID.
-func UpsertEntry(db *DB, url, title, body, contentHash string, visitTS int64) (int64, error) {
-	now := time.Now().Unix()
+// UpsertEntry inserts or updates an entry and its FTS row, returning the entry ID.
+func UpsertEntry(db *DB, url, title string, visitCount int, lastVisitTS, firstVisitTS, lastIndexTS int64, urlTokens, typedTerms string) (int64, error) {
+	tx, err := db.BeginImmediate()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
 
-	result, err := db.Writer().Exec(`
-		INSERT INTO entries (url, title, body, content_hash, visit_count, last_visit_ts, first_visit_ts, last_index_ts, has_embedding)
-		VALUES (?, ?, ?, ?, 1, ?, ?, ?, 0)
+	result, err := tx.Exec(`
+		INSERT INTO entries (url, title, visit_count, last_visit_ts, first_visit_ts, last_index_ts)
+		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(url) DO UPDATE SET
 			title = excluded.title,
-			body = excluded.body,
-			content_hash = excluded.content_hash,
-			visit_count = visit_count + 1,
+			visit_count = excluded.visit_count,
 			last_visit_ts = excluded.last_visit_ts,
+			first_visit_ts = CASE
+				WHEN entries.first_visit_ts = 0 THEN excluded.first_visit_ts
+				WHEN excluded.first_visit_ts < entries.first_visit_ts THEN excluded.first_visit_ts
+				ELSE entries.first_visit_ts
+			END,
 			last_index_ts = excluded.last_index_ts`,
-		url, title, body, contentHash, visitTS, visitTS, now)
+		url, title, visitCount, lastVisitTS, firstVisitTS, lastIndexTS)
 	if err != nil {
 		return 0, err
 	}
 
-	// Get the ID (either inserted or existing)
 	id, err := result.LastInsertId()
 	if err != nil || id == 0 {
-		// Conflict case - fetch the existing ID
 		entry, err := GetEntryByURL(db, url)
 		if err != nil {
 			return 0, err
 		}
 		if entry != nil {
-			return entry.ID, nil
+			id = entry.ID
 		}
 	}
+	if id == 0 {
+		return 0, sql.ErrNoRows
+	}
+
+	if _, err := tx.Exec(`DELETE FROM fts_idx WHERE rowid = ?`, id); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO fts_idx(rowid, title, url, url_tokens, typed_terms)
+		VALUES (?, ?, ?, ?, ?)`,
+		id, title, url, urlTokens, typedTerms); err != nil {
+		return 0, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+
 	return id, nil
 }
 
@@ -102,16 +118,6 @@ func UpdateVisitCount(db *DB, id int64, count int, lastVisitTS int64) error {
 	_, err := db.Writer().Exec(`
 		UPDATE entries SET visit_count = ?, last_visit_ts = ? WHERE id = ?`,
 		count, lastVisitTS, id)
-	return err
-}
-
-// SetHasEmbedding updates the has_embedding flag.
-func SetHasEmbedding(db *DB, id int64, hasEmbedding bool) error {
-	val := 0
-	if hasEmbedding {
-		val = 1
-	}
-	_, err := db.Writer().Exec(`UPDATE entries SET has_embedding = ? WHERE id = ?`, val, id)
 	return err
 }
 
@@ -215,7 +221,16 @@ func DeleteEntries(db *DB, ids []int64) error {
 	}
 	defer stmt.Close()
 
+	ftsStmt, err := tx.Prepare("DELETE FROM fts_idx WHERE rowid = ?")
+	if err != nil {
+		return err
+	}
+	defer ftsStmt.Close()
+
 	for _, id := range ids {
+		if _, err := ftsStmt.Exec(id); err != nil {
+			return err
+		}
 		if _, err := stmt.Exec(id); err != nil {
 			return err
 		}

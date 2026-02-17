@@ -20,7 +20,7 @@ var (
 var searchCmd = &cobra.Command{
 	Use:   "search <query>",
 	Short: "Search indexed Chrome history",
-	Long:  `Search your indexed Chrome history using hybrid ranking (FTS5 + vector + frecency).`,
+	Long:  `Search your indexed Chrome history using fast FTS5 + frecency ranking.`,
 	Args:  cobra.MinimumNArgs(1),
 	RunE:  runSearch,
 }

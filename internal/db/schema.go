@@ -1,6 +1,9 @@
 package db
 
-import "strconv"
+import (
+	"database/sql"
+	"strconv"
+)
 
 // Schema SQL statements
 const (
@@ -9,21 +12,18 @@ CREATE TABLE IF NOT EXISTS entries (
   id INTEGER PRIMARY KEY,
   url TEXT NOT NULL UNIQUE,
   title TEXT NOT NULL,
-  body TEXT NOT NULL,
-  content_hash TEXT NOT NULL,
   visit_count INTEGER NOT NULL DEFAULT 1,
   last_visit_ts INTEGER NOT NULL,
   first_visit_ts INTEGER NOT NULL,
-  last_index_ts INTEGER NOT NULL,
-  has_embedding INTEGER NOT NULL DEFAULT 0
+  last_index_ts INTEGER NOT NULL
 )`
 
 	createFTSSQL = `
 CREATE VIRTUAL TABLE IF NOT EXISTS fts_idx USING fts5(
   title,
-  body,
-  content='entries',
-  content_rowid='id',
+  url,
+  url_tokens,
+  typed_terms,
   tokenize='unicode61'
 )`
 
@@ -38,22 +38,6 @@ CREATE TABLE IF NOT EXISTS state (
   value TEXT NOT NULL
 )`
 
-	// Triggers to keep FTS in sync with entries
-	createFTSInsertTrigger = `
-CREATE TRIGGER IF NOT EXISTS entries_ai AFTER INSERT ON entries BEGIN
-  INSERT INTO fts_idx(rowid, title, body) VALUES (new.id, new.title, new.body);
-END`
-
-	createFTSDeleteTrigger = `
-CREATE TRIGGER IF NOT EXISTS entries_ad AFTER DELETE ON entries BEGIN
-  INSERT INTO fts_idx(fts_idx, rowid, title, body) VALUES('delete', old.id, old.title, old.body);
-END`
-
-	createFTSUpdateTrigger = `
-CREATE TRIGGER IF NOT EXISTS entries_au AFTER UPDATE ON entries BEGIN
-  INSERT INTO fts_idx(fts_idx, rowid, title, body) VALUES('delete', old.id, old.title, old.body);
-  INSERT INTO fts_idx(rowid, title, body) VALUES (new.id, new.title, new.body);
-END`
 )
 
 // Migrate initializes the database schema.
@@ -62,9 +46,6 @@ func Migrate(db *DB) error {
 		createEntriesSQL,
 		createFTSSQL,
 		createStateSQL,
-		createFTSInsertTrigger,
-		createFTSDeleteTrigger,
-		createFTSUpdateTrigger,
 	}
 
 	// Add vector table if supported
@@ -78,6 +59,14 @@ func Migrate(db *DB) error {
 		}
 	}
 
+	if err := dropLegacyFTSTriggers(db); err != nil {
+		return err
+	}
+
+	if err := ensureFTSSchema(db); err != nil {
+		return err
+	}
+
 	if err := ensureStateKey(db, "last_sync_ts", "SELECT COALESCE(MAX(last_visit_ts), 0) FROM entries"); err != nil {
 		return err
 	}
@@ -86,6 +75,61 @@ func Migrate(db *DB) error {
 	}
 
 	return nil
+}
+
+func dropLegacyFTSTriggers(db *DB) error {
+	_, err := db.Writer().Exec(`
+		DROP TRIGGER IF EXISTS entries_ai;
+		DROP TRIGGER IF EXISTS entries_ad;
+		DROP TRIGGER IF EXISTS entries_au;`)
+	return err
+}
+
+func ensureFTSSchema(db *DB) error {
+	rows, err := db.Reader().Query("PRAGMA table_info(fts_idx)")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	columns := []string{}
+	for rows.Next() {
+		var cid int
+		var name string
+		var ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		columns = append(columns, name)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	expected := []string{"title", "url", "url_tokens", "typed_terms"}
+	if len(columns) == 0 {
+		return nil
+	}
+	if len(columns) != len(expected) {
+		return rebuildFTS(db)
+	}
+	for i, col := range expected {
+		if columns[i] != col {
+			return rebuildFTS(db)
+		}
+	}
+	return nil
+}
+
+func rebuildFTS(db *DB) error {
+	if _, err := db.Writer().Exec("DROP TABLE IF EXISTS fts_idx"); err != nil {
+		return err
+	}
+	_, err := db.Writer().Exec(createFTSSQL)
+	return err
 }
 
 func ensureStateKey(db *DB, key string, fallbackQuery string) error {

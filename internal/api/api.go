@@ -40,10 +40,7 @@ type Server struct {
 type IndexerStats struct {
 	PagesDiscovered int64 `json:"pages_discovered"`
 	PagesIndexed    int64 `json:"pages_indexed"`
-	EmbeddingErrors int64 `json:"embedding_errors"`
-	CacheHits       int64 `json:"cache_hits"`
-	CacheMisses     int64 `json:"cache_misses"`
-	HTTPFetches     int64 `json:"http_fetches"`
+	TypedTerms      int64 `json:"typed_terms"`
 }
 
 // StatsProvider returns current indexing statistics.
@@ -51,24 +48,28 @@ type StatsProvider func() IndexerStats
 
 // New creates a new API server.
 func New(cfg *config.Config, database *db.DB, embedder *embed.Embedder, statsProvider StatsProvider) *Server {
-	weightFTS := cfg.WeightFTS
-	weightVec := cfg.WeightVec
+	weightTitle := cfg.WeightTitle
+	weightURL := cfg.WeightURL
+	weightTyped := cfg.WeightTypedTerms
 	weightFrec := cfg.WeightFrecency
-	if weightFTS == 0 && weightVec == 0 && weightFrec == 0 {
-		weightFTS = search.DefaultWeightFTS
-		weightVec = search.DefaultWeightVec
+	if weightTitle == 0 && weightURL == 0 && weightTyped == 0 && weightFrec == 0 {
+		weightTitle = search.DefaultWeightTitle
+		weightURL = search.DefaultWeightURL
+		weightTyped = search.DefaultWeightTypedTerms
 		weightFrec = search.DefaultWeightFrecency
 	}
-	sum := weightFTS + weightVec + weightFrec
+	sum := weightTitle + weightURL + weightTyped + weightFrec
 	if sum > 0 {
-		weightFTS /= sum
-		weightVec /= sum
+		weightTitle /= sum
+		weightURL /= sum
+		weightTyped /= sum
 		weightFrec /= sum
 	}
 
 	searchCfg := &search.Config{
-		WeightFTS:      weightFTS,
-		WeightVec:      weightVec,
+		WeightTitle:    weightTitle,
+		WeightURL:      weightURL,
+		WeightTyped:    weightTyped,
 		WeightFrecency: weightFrec,
 		FrecencyScale:  cfg.FrecencyScale,
 	}
@@ -76,7 +77,7 @@ func New(cfg *config.Config, database *db.DB, embedder *embed.Embedder, statsPro
 	return &Server{
 		cfg:           cfg,
 		db:            database,
-		searcher:      search.New(database, embedder, searchCfg),
+		searcher:      search.New(database, searchCfg),
 		embedder:      embedder,
 		started:       time.Now(),
 		rateLimiter:   newRateLimiter(120, 20), // 120 req/min, burst 20
@@ -91,7 +92,6 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/stats", s.handleStats)
 	mux.HandleFunc("/search", s.handleSearch)
 	mux.HandleFunc("/prune", s.handlePrune)
-	mux.HandleFunc("/debug/vector", s.handleVectorDebug)
 
 	s.server = &http.Server{
 		Addr:              s.cfg.APIBind,
@@ -166,19 +166,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 // StatsResponse is the /stats response.
 type StatsResponse struct {
-	Status          string       `json:"status"`
-	Version         string       `json:"version"`
-	IndexSizeBytes  int64        `json:"index_size_bytes"`
-	Entries         int64        `json:"entries"`
-	EntriesEmbedded int64        `json:"entries_embedded"`
-	VectorRows      int64        `json:"vector_rows"`
-	VectorEnabled   bool         `json:"vector_enabled"`
-	VectorTable     bool         `json:"vector_table"`
-	VectorError     string       `json:"vector_error,omitempty"`
-	LastIndexTS     int64        `json:"last_index_ts"`
-	LastSyncTS      int64        `json:"last_sync_ts"`
-	UptimeSeconds   int64        `json:"uptime_seconds"`
-	Indexer         IndexerStats `json:"indexer"`
+	Status           string       `json:"status"`
+	Version          string       `json:"version"`
+	IndexSizeBytes   int64        `json:"index_size_bytes"`
+	Entries          int64        `json:"entries"`
+	TypedTermEntries int64        `json:"typed_term_entries"`
+	LastIndexTS      int64        `json:"last_index_ts"`
+	LastSyncTS       int64        `json:"last_sync_ts"`
+	UptimeSeconds    int64        `json:"uptime_seconds"`
+	Indexer          IndexerStats `json:"indexer"`
 }
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
@@ -191,26 +187,8 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	size, _ := db.GetIndexSize(s.db)
 	lastIndexTS, _ := db.GetLastIndexTS(s.db)
 	lastSyncTS, _ := db.GetLastSyncTS(s.db)
-	entriesEmbedded := int64(0)
-	vectorRows := int64(0)
-	vectorEnabled := s.db.HasVecSupport()
-	vectorTable := false
-	vectorError := ""
-	if vectorEnabled {
-		if err := s.db.Writer().QueryRow("SELECT COUNT(*) FROM entries WHERE has_embedding = 1").Scan(&entriesEmbedded); err != nil {
-			vectorError = err.Error()
-		}
-		if err := s.db.Writer().QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'vec_idx'").Scan(&vectorRows); err != nil {
-			vectorError = err.Error()
-		} else {
-			vectorTable = vectorRows > 0
-		}
-		if vectorTable {
-			if err := s.db.Writer().QueryRow("SELECT COUNT(*) FROM vec_idx").Scan(&vectorRows); err != nil {
-				vectorError = err.Error()
-			}
-		}
-	}
+	typedTermEntries := int64(0)
+	_ = s.db.Reader().QueryRow("SELECT COUNT(*) FROM fts_idx WHERE typed_terms != ''").Scan(&typedTermEntries)
 
 	stats := IndexerStats{}
 	if s.statsProvider != nil {
@@ -218,91 +196,15 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := StatsResponse{
-		Status:          "ok",
-		Version:         Version,
-		IndexSizeBytes:  size,
-		Entries:         entries,
-		EntriesEmbedded: entriesEmbedded,
-		VectorRows:      vectorRows,
-		VectorEnabled:   vectorEnabled,
-		VectorTable:     vectorTable,
-		VectorError:     vectorError,
-		LastIndexTS:     lastIndexTS,
-		LastSyncTS:      lastSyncTS,
-		UptimeSeconds:   int64(time.Since(s.started).Seconds()),
-		Indexer:         stats,
-	}
-
-	s.writeJSON(w, http.StatusOK, resp)
-}
-
-// VectorDebugResponse is the /debug/vector response.
-type VectorDebugResponse struct {
-	Query   string              `json:"query"`
-	Results []VectorDebugResult `json:"results"`
-}
-
-// VectorDebugResult is a vector search debug result.
-type VectorDebugResult struct {
-	RowID    int64   `json:"row_id"`
-	URL      string  `json:"url"`
-	Title    string  `json:"title"`
-	Distance float64 `json:"distance"`
-}
-
-func (s *Server) handleVectorDebug(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		s.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET")
-		return
-	}
-
-	query := r.URL.Query().Get("q")
-	if query == "" {
-		s.writeError(w, http.StatusBadRequest, "invalid_request", "missing query parameter: q")
-		return
-	}
-
-	limit := 5
-	if l := r.URL.Query().Get("limit"); l != "" {
-		if parsed, err := strconv.Atoi(l); err == nil && parsed > 0 && parsed <= 50 {
-			limit = parsed
-		}
-	}
-
-	if s.embedder == nil || !s.db.HasVecSupport() {
-		s.writeError(w, http.StatusBadRequest, "vector_unavailable", "vector search is not available")
-		return
-	}
-
-	queryVec, err := s.embedder.Embed(query)
-	if err != nil {
-		s.writeError(w, http.StatusInternalServerError, "vector_error", err.Error())
-		return
-	}
-
-	vecResults, err := db.SearchVec(s.db, queryVec, limit)
-	if err != nil {
-		s.writeError(w, http.StatusInternalServerError, "vector_error", err.Error())
-		return
-	}
-
-	results := make([]VectorDebugResult, 0, len(vecResults))
-	for _, vr := range vecResults {
-		entry, err := db.GetEntryByID(s.db, vr.RowID)
-		if err != nil || entry == nil {
-			continue
-		}
-		results = append(results, VectorDebugResult{
-			RowID:    vr.RowID,
-			URL:      entry.URL,
-			Title:    entry.Title,
-			Distance: vr.Distance,
-		})
-	}
-
-	resp := VectorDebugResponse{
-		Query:   query,
-		Results: results,
+		Status:           "ok",
+		Version:          Version,
+		IndexSizeBytes:   size,
+		Entries:          entries,
+		TypedTermEntries: typedTermEntries,
+		LastIndexTS:      lastIndexTS,
+		LastSyncTS:       lastSyncTS,
+		UptimeSeconds:    int64(time.Since(s.started).Seconds()),
+		Indexer:          stats,
 	}
 
 	s.writeJSON(w, http.StatusOK, resp)
@@ -321,7 +223,6 @@ type SearchResult struct {
 	Snippet     string  `json:"snippet"`
 	Score       float64 `json:"score"`
 	FTSScore    float64 `json:"fts_score"`
-	VecScore    float64 `json:"vec_score"`
 	Frecency    float64 `json:"frecency"`
 	LastVisitTS int64   `json:"last_visit_ts"`
 }
@@ -372,7 +273,6 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			Snippet:     r.Snippet,
 			Score:       r.Score,
 			FTSScore:    r.FTSScore,
-			VecScore:    r.VecScore,
 			Frecency:    r.Frecency,
 			LastVisitTS: r.LastVisitTS,
 		}
@@ -390,7 +290,7 @@ func (s *Server) writeHumanResults(w http.ResponseWriter, query string, results 
 		fmt.Fprintf(w, "%s\n", r.Title)
 		fmt.Fprintf(w, "%s\n", r.URL)
 		fmt.Fprintf(w, "%s\n", r.Snippet)
-		fmt.Fprintf(w, "score=%.3f fts=%.2f vec=%.2f frec=%.2f\n\n", r.Score, r.FTSScore, r.VecScore, r.Frecency)
+		fmt.Fprintf(w, "score=%.3f fts=%.2f frec=%.2f\n\n", r.Score, r.FTSScore, r.Frecency)
 	}
 }
 

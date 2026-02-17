@@ -4,26 +4,26 @@ import (
 	"context"
 	"math"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/erichs/chromerang/internal/db"
-	"github.com/erichs/chromerang/internal/embed"
 	"github.com/erichs/chromerang/internal/urlutil"
 )
 
-// Weights for hybrid scoring
+// Weights for scoring
 const (
-	DefaultWeightFTS      = 0.65
-	DefaultWeightVec      = 0.25
-	DefaultWeightFrecency = 0.10
-	DefaultFrecencyScale  = 2.0
+	DefaultWeightTitle      = 0.55
+	DefaultWeightURL        = 0.25
+	DefaultWeightTypedTerms = 0.10
+	DefaultWeightFrecency   = 0.10
+	DefaultFrecencyScale    = 2.0
 )
 
 // Config holds search configuration.
 type Config struct {
-	WeightFTS      float64
-	WeightVec      float64
+	WeightTitle    float64
+	WeightURL      float64
+	WeightTyped    float64
 	WeightFrecency float64
 	FrecencyScale  float64
 }
@@ -31,8 +31,9 @@ type Config struct {
 // DefaultConfig returns default search configuration.
 func DefaultConfig() *Config {
 	return &Config{
-		WeightFTS:      DefaultWeightFTS,
-		WeightVec:      DefaultWeightVec,
+		WeightTitle:    DefaultWeightTitle,
+		WeightURL:      DefaultWeightURL,
+		WeightTyped:    DefaultWeightTypedTerms,
 		WeightFrecency: DefaultWeightFrecency,
 		FrecencyScale:  DefaultFrecencyScale,
 	}
@@ -45,32 +46,30 @@ type Result struct {
 	Snippet     string
 	Score       float64
 	FTSScore    float64
-	VecScore    float64
 	Frecency    float64
 	LastVisitTS int64
 }
 
-// Searcher performs hybrid search.
+// Searcher performs FTS + frecency search.
 type Searcher struct {
-	db       *db.DB
-	embedder *embed.Embedder
-	cfg      *Config
+	db  *db.DB
+	cfg *Config
 }
 
 // New creates a new Searcher.
-func New(database *db.DB, embedder *embed.Embedder, cfg *Config) *Searcher {
+func New(database *db.DB, cfg *Config) *Searcher {
 	if cfg == nil {
 		cfg = DefaultConfig()
 	}
 	return &Searcher{
-		db:       database,
-		embedder: embedder,
-		cfg:      cfg,
+		db:  database,
+		cfg: cfg,
 	}
 }
 
-// Search performs a hybrid search and returns ranked results.
+// Search performs a search and returns ranked results.
 func (s *Searcher) Search(ctx context.Context, query string, limit int) ([]Result, error) {
+	_ = ctx
 	if limit <= 0 {
 		limit = 20
 	}
@@ -78,56 +77,12 @@ func (s *Searcher) Search(ctx context.Context, query string, limit int) ([]Resul
 		limit = 100
 	}
 
-	// Run FTS and vector searches in parallel
-	ftsResults := make(chan map[int64]*ftsCandidate)
-	vecResults := make(chan map[int64]*vecCandidate)
-	ftsErr := make(chan error, 1)
-	vecErr := make(chan error, 1)
-
-	// FTS search
-	go func() {
-		results, err := s.searchFTS(query, limit*3)
-		if err != nil {
-			ftsErr <- err
-			ftsResults <- nil
-			return
-		}
-		ftsErr <- nil
-		ftsResults <- results
-	}()
-
-	// Vector search (if embedder available)
-	go func() {
-		if s.embedder == nil || !s.db.HasVecSupport() {
-			vecErr <- nil
-			vecResults <- nil
-			return
-		}
-		results, err := s.searchVec(query, limit*3)
-		if err != nil {
-			vecErr <- err
-			vecResults <- nil
-			return
-		}
-		vecErr <- nil
-		vecResults <- results
-	}()
-
-	// Collect results
-	fts := <-ftsResults
-	if err := <-ftsErr; err != nil {
+	fts, err := s.searchFTS(query, limit*3)
+	if err != nil {
 		return nil, err
 	}
 
-	vec := <-vecResults
-	if err := <-vecErr; err != nil {
-		// Vector error is not fatal, continue with FTS only
-		vec = nil
-	}
-
-	// Merge and score candidates
-	results := s.mergeAndScore(fts, vec, limit)
-
+	results := s.scoreFTS(fts, limit)
 	return results, nil
 }
 
@@ -141,26 +96,27 @@ type ftsCandidate struct {
 	visitCount int
 }
 
-type vecCandidate struct {
-	id       int64
-	distance float64
-}
-
 func (s *Searcher) searchFTS(query string, limit int) (map[int64]*ftsCandidate, error) {
-	// Search FTS5 with BM25 scoring
-	// bm25(fts_idx, 2.0, 1.0) weights title higher than body
 	rows, err := s.db.Reader().Query(`
 		SELECT
-			e.id, e.url, e.title,
-			e.body,
-			bm25(fts_idx, 2.0, 1.0) as score,
-			e.last_visit_ts, e.visit_count
+			e.id,
+			e.url,
+			e.title,
+			snippet(fts_idx, 0, '', '', '...', 10) as snippet,
+			bm25(fts_idx, ?, ?, ?, ?) as score,
+			e.last_visit_ts,
+			e.visit_count
 		FROM fts_idx
 		JOIN entries e ON fts_idx.rowid = e.id
 		WHERE fts_idx MATCH ?
 		ORDER BY score
 		LIMIT ?`,
-		query, limit)
+		s.cfg.WeightTitle,
+		s.cfg.WeightURL,
+		s.cfg.WeightURL,
+		s.cfg.WeightTyped,
+		query,
+		limit)
 	if err != nil {
 		return nil, err
 	}
@@ -169,144 +125,51 @@ func (s *Searcher) searchFTS(query string, limit int) (map[int64]*ftsCandidate, 
 	results := make(map[int64]*ftsCandidate)
 	for rows.Next() {
 		var c ftsCandidate
-		var body string
-		if err := rows.Scan(&c.id, &c.url, &c.title, &body, &c.bm25, &c.lastVisit, &c.visitCount); err != nil {
+		if err := rows.Scan(&c.id, &c.url, &c.title, &c.snippet, &c.bm25, &c.lastVisit, &c.visitCount); err != nil {
 			return nil, err
 		}
-		c.snippet = snippetFromBody(body)
 		results[c.id] = &c
 	}
 
 	return results, rows.Err()
 }
 
-func snippetFromBody(body string) string {
-	if body == "" {
-		return ""
-	}
-	trimmed := strings.Join(strings.Fields(body), " ")
-	const maxLen = 200
-	if len(trimmed) <= maxLen {
-		return trimmed
-	}
-	return trimmed[:maxLen] + "..."
-}
-
-func (s *Searcher) searchVec(query string, limit int) (map[int64]*vecCandidate, error) {
-	// Generate query embedding
-	queryVec, err := s.embedder.Embed(query)
-	if err != nil {
-		return nil, err
-	}
-
-	// Search vector index
-	vecResults, err := db.SearchVec(s.db, queryVec, limit)
-	if err != nil {
-		return nil, err
-	}
-
-	results := make(map[int64]*vecCandidate)
-	for _, r := range vecResults {
-		results[r.RowID] = &vecCandidate{
-			id:       r.RowID,
-			distance: r.Distance,
-		}
-	}
-
-	return results, nil
-}
-
-func (s *Searcher) mergeAndScore(fts map[int64]*ftsCandidate, vec map[int64]*vecCandidate, limit int) []Result {
-	// Collect all candidate IDs
-	candidates := make(map[int64]bool)
-	for id := range fts {
-		candidates[id] = true
-	}
-	for id := range vec {
-		candidates[id] = true
-	}
-
+func (s *Searcher) scoreFTS(fts map[int64]*ftsCandidate, limit int) []Result {
 	ftsMin, ftsMax, hasFTS := ftsRange(fts)
-	vecMin, vecMax, hasVec := vecRange(vec)
 
-	// Calculate normalized scores and final score
 	now := time.Now().Unix()
-	var results []Result
+	results := make([]Result, 0, len(fts))
 
-	for id := range candidates {
-		var result Result
-
-		// Get FTS score
+	for _, fc := range fts {
 		var ftsNorm float64
-		var snippet string
-		var lastVisit int64
-		var visitCount int
-
-		if fc, ok := fts[id]; ok {
-			// Normalize BM25 into [0,1] per-query (more negative = better match).
-			if hasFTS && ftsMax > ftsMin {
-				ftsNorm = (ftsMax - fc.bm25) / (ftsMax - ftsMin)
-			} else {
-				ftsNorm = 1.0
-			}
-			result.URL = fc.url
-			result.Title = fc.title
-			snippet = fc.snippet
-			lastVisit = fc.lastVisit
-			visitCount = fc.visitCount
+		if hasFTS && ftsMax > ftsMin {
+			ftsNorm = (ftsMax - fc.bm25) / (ftsMax - ftsMin)
+		} else {
+			ftsNorm = 1.0
 		}
 
-		// Get vector score
-		var vecNorm float64
-		if vc, ok := vec[id]; ok {
-			// Normalize distances into [0,1] per-query (lower distance = better).
-			if hasVec && vecMax > vecMin {
-				vecNorm = (vecMax - vc.distance) / (vecMax - vecMin)
-			} else {
-				vecNorm = 1.0
-			}
-			vecNorm = math.Max(0, math.Min(1, vecNorm))
-
-			// If we don't have FTS data, fetch entry info
-			if result.URL == "" {
-				entry, err := db.GetEntryByID(s.db, id)
-				if err == nil && entry != nil {
-					result.URL = entry.URL
-					result.Title = entry.Title
-					lastVisit = entry.LastVisitTS
-					visitCount = entry.VisitCount
-				}
-			}
-		}
-
-		// Calculate frecency
-		hoursSinceVisit := float64(now-lastVisit) / 3600.0
-		frecency := math.Log(1+float64(visitCount)) / (1 + math.Log(1+hoursSinceVisit))
-
-		// Normalize frecency to [0,1]
+		hoursSinceVisit := float64(now-fc.lastVisit) / 3600.0
+		frecency := math.Log(1+float64(fc.visitCount)) / (1 + math.Log(1+hoursSinceVisit))
 		frecNorm := 1.0 - math.Exp(-frecency/s.cfg.FrecencyScale)
 
-		// Calculate final score
-		score := s.cfg.WeightFTS*ftsNorm + s.cfg.WeightVec*vecNorm + s.cfg.WeightFrecency*frecNorm
+		score := s.cfg.WeightFrecency*frecNorm + (1.0-s.cfg.WeightFrecency)*ftsNorm
 
-		result.Snippet = snippet
-		result.Score = score
-		result.FTSScore = ftsNorm
-		result.VecScore = vecNorm
-		result.Frecency = frecNorm
-		result.LastVisitTS = lastVisit
-
-		results = append(results, result)
+		results = append(results, Result{
+			URL:         fc.url,
+			Title:       fc.title,
+			Snippet:     fc.snippet,
+			Score:       score,
+			FTSScore:    ftsNorm,
+			Frecency:    frecNorm,
+			LastVisitTS: fc.lastVisit,
+		})
 	}
 
-	// Sort by score descending
 	sort.Slice(results, func(i, j int) bool {
 		return results[i].Score > results[j].Score
 	})
 
-	results = dedupeResults(results, limit)
-
-	return results
+	return dedupeResults(results, limit)
 }
 
 func dedupeResults(results []Result, limit int) []Result {
@@ -341,23 +204,6 @@ func ftsRange(fts map[int64]*ftsCandidate) (float64, float64, bool) {
 		}
 		if fc.bm25 > maxVal {
 			maxVal = fc.bm25
-		}
-	}
-	return minVal, maxVal, true
-}
-
-func vecRange(vec map[int64]*vecCandidate) (float64, float64, bool) {
-	if len(vec) == 0 {
-		return 0, 0, false
-	}
-	minVal := math.Inf(1)
-	maxVal := math.Inf(-1)
-	for _, vc := range vec {
-		if vc.distance < minVal {
-			minVal = vc.distance
-		}
-		if vc.distance > maxVal {
-			maxVal = vc.distance
 		}
 	}
 	return minVal, maxVal, true

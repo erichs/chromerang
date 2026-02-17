@@ -53,3 +53,42 @@ func Canonicalize(raw string) string {
 
 	return parsed.String()
 }
+
+// Tokens returns a space-separated set of tokens derived from a URL.
+func Tokens(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return strings.Join(tokenize(raw), " ")
+	}
+
+	tokens := make([]string, 0, 16)
+	if host := parsed.Hostname(); host != "" {
+		tokens = append(tokens, tokenize(host)...)
+	}
+	if path := parsed.Path; path != "" {
+		tokens = append(tokens, tokenize(path)...)
+	}
+	for key, values := range parsed.Query() {
+		tokens = append(tokens, tokenize(key)...)
+		for _, value := range values {
+			tokens = append(tokens, tokenize(value)...)
+		}
+	}
+	if len(tokens) == 0 {
+		return ""
+	}
+	return strings.Join(tokens, " ")
+}
+
+func tokenize(value string) []string {
+	value = strings.ToLower(value)
+	return strings.FieldsFunc(value, func(r rune) bool {
+		if r >= 'a' && r <= 'z' {
+			return false
+		}
+		if r >= '0' && r <= '9' {
+			return false
+		}
+		return true
+	})
+}

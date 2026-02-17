@@ -44,7 +44,6 @@ func TestSearchResponseStruct(t *testing.T) {
 				Snippet:  "...test...",
 				Score:    0.85,
 				FTSScore: 0.9,
-				VecScore: 0.8,
 				Frecency: 0.75,
 			},
 		},
@@ -65,7 +64,6 @@ func TestSearchResultStruct(t *testing.T) {
 		Snippet:     "...content...",
 		Score:       0.92,
 		FTSScore:    0.95,
-		VecScore:    0.88,
 		Frecency:    0.80,
 		LastVisitTS: 1704067200,
 	}

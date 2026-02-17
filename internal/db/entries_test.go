@@ -31,8 +31,7 @@ func TestUpsertEntry(t *testing.T) {
 
 	now := time.Now().Unix()
 
-	// Insert new entry
-	id, err := UpsertEntry(db, "https://example.com", "Example", "Body text", "hash123", now)
+	id, err := UpsertEntry(db, "https://example.com", "Example", 3, now, now-100, now, "example com", "example search")
 	if err != nil {
 		t.Fatalf("UpsertEntry() error = %v", err)
 	}
@@ -40,7 +39,6 @@ func TestUpsertEntry(t *testing.T) {
 		t.Error("UpsertEntry() returned id = 0")
 	}
 
-	// Verify entry
 	entry, err := GetEntryByURL(db, "https://example.com")
 	if err != nil {
 		t.Fatalf("GetEntryByURL() error = %v", err)
@@ -54,12 +52,11 @@ func TestUpsertEntry(t *testing.T) {
 	if entry.Title != "Example" {
 		t.Errorf("entry.Title = %v, want Example", entry.Title)
 	}
-	if entry.VisitCount != 1 {
-		t.Errorf("entry.VisitCount = %v, want 1", entry.VisitCount)
+	if entry.VisitCount != 3 {
+		t.Errorf("entry.VisitCount = %v, want 3", entry.VisitCount)
 	}
 
-	// Upsert again - should increment visit count
-	_, err = UpsertEntry(db, "https://example.com", "Example Updated", "New body", "hash456", now+100)
+	_, err = UpsertEntry(db, "https://example.com", "Example Updated", 4, now+100, now-200, now+100, "example com", "example search")
 	if err != nil {
 		t.Fatalf("UpsertEntry() second call error = %v", err)
 	}
@@ -68,8 +65,8 @@ func TestUpsertEntry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetEntryByURL() error = %v", err)
 	}
-	if entry.VisitCount != 2 {
-		t.Errorf("entry.VisitCount = %v, want 2", entry.VisitCount)
+	if entry.VisitCount != 4 {
+		t.Errorf("entry.VisitCount = %v, want 4", entry.VisitCount)
 	}
 }
 
@@ -79,7 +76,7 @@ func TestGetEntryByID(t *testing.T) {
 
 	now := time.Now().Unix()
 
-	id, err := UpsertEntry(db, "https://test.com", "Test", "Body", "hash", now)
+	id, err := UpsertEntry(db, "https://test.com", "Test", 2, now, now, now, "test com", "")
 	if err != nil {
 		t.Fatalf("UpsertEntry() error = %v", err)
 	}
@@ -109,61 +106,20 @@ func TestGetEntryByURL_NotFound(t *testing.T) {
 	}
 }
 
-func TestSetHasEmbedding(t *testing.T) {
-	db, cleanup := setupTestDB(t)
-	defer cleanup()
-
-	now := time.Now().Unix()
-
-	id, err := UpsertEntry(db, "https://embed.com", "Embed", "Body", "hash", now)
-	if err != nil {
-		t.Fatalf("UpsertEntry() error = %v", err)
-	}
-
-	// Initially should be false
-	entry, _ := GetEntryByID(db, id)
-	if entry.HasEmbedding {
-		t.Error("Initial HasEmbedding should be false")
-	}
-
-	// Set to true
-	if err := SetHasEmbedding(db, id, true); err != nil {
-		t.Fatalf("SetHasEmbedding() error = %v", err)
-	}
-
-	entry, _ = GetEntryByID(db, id)
-	if !entry.HasEmbedding {
-		t.Error("HasEmbedding should be true after SetHasEmbedding(true)")
-	}
-
-	// Set back to false
-	if err := SetHasEmbedding(db, id, false); err != nil {
-		t.Fatalf("SetHasEmbedding() error = %v", err)
-	}
-
-	entry, _ = GetEntryByID(db, id)
-	if entry.HasEmbedding {
-		t.Error("HasEmbedding should be false after SetHasEmbedding(false)")
-	}
-}
-
 func TestDeleteEntries(t *testing.T) {
 	db, cleanup := setupTestDB(t)
 	defer cleanup()
 
 	now := time.Now().Unix()
 
-	// Create entries
-	id1, _ := UpsertEntry(db, "https://del1.com", "Del1", "Body", "hash", now)
-	id2, _ := UpsertEntry(db, "https://del2.com", "Del2", "Body", "hash", now)
-	_, _ = UpsertEntry(db, "https://keep.com", "Keep", "Body", "hash", now)
+	id1, _ := UpsertEntry(db, "https://del1.com", "Del1", 1, now, now, now, "del1 com", "")
+	id2, _ := UpsertEntry(db, "https://del2.com", "Del2", 1, now, now, now, "del2 com", "")
+	_, _ = UpsertEntry(db, "https://keep.com", "Keep", 1, now, now, now, "keep com", "")
 
-	// Delete first two
 	if err := DeleteEntries(db, []int64{id1, id2}); err != nil {
 		t.Fatalf("DeleteEntries() error = %v", err)
 	}
 
-	// Verify deletions
 	if entry, _ := GetEntryByID(db, id1); entry != nil {
 		t.Error("Entry id1 should be deleted")
 	}
@@ -181,7 +137,6 @@ func TestCountEntries(t *testing.T) {
 
 	now := time.Now().Unix()
 
-	// Initially empty
 	count, err := CountEntries(db)
 	if err != nil {
 		t.Fatalf("CountEntries() error = %v", err)
@@ -190,10 +145,9 @@ func TestCountEntries(t *testing.T) {
 		t.Errorf("CountEntries() = %v, want 0", count)
 	}
 
-	// Add entries
-	UpsertEntry(db, "https://1.com", "1", "Body", "hash", now)
-	UpsertEntry(db, "https://2.com", "2", "Body", "hash", now)
-	UpsertEntry(db, "https://3.com", "3", "Body", "hash", now)
+	UpsertEntry(db, "https://1.com", "1", 1, now, now, now, "1 com", "")
+	UpsertEntry(db, "https://2.com", "2", 1, now, now, now, "2 com", "")
+	UpsertEntry(db, "https://3.com", "3", 1, now, now, now, "3 com", "")
 
 	count, err = CountEntries(db)
 	if err != nil {
